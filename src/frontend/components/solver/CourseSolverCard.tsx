@@ -1,4 +1,7 @@
 import * as React from "react";
+import { EvaluationDateButton } from './EvaluationDateButton';
+import CourseOrganizerPanel from '@/frontend/components/academic-organizer/CourseOrganizerPanel';
+import type { ExternalCourse } from '@/shared/types/academic';
 import {
   SubFormulaCourseSolveResult,
   SubFormulaEvaluation,
@@ -48,6 +51,8 @@ import {
 } from "lucide-react";
 
 interface CourseSolverCardProps {
+  courseKey?: string;
+  externalCourse?: ExternalCourse;
   sigla: string;
   formula: CourseFinalFormula;
   courseInfo: Course | null;
@@ -100,17 +105,24 @@ function getDefaultModalityForSigla(sigla: string): GlobalExamModality {
 }
 
 export function CourseSolverCard({
+  courseKey,
+  externalCourse,
   sigla,
   formula,
   courseInfo,
   areaInfo,
   solveResult,
   sede = "Casa Central Valparaíso",
-  onUnenroll,
-  onScoreChange,
-  onUpdateFormula,
+  onUnenroll: onUnenrollCourse,
+  onScoreChange: onScoreChangeCourse,
+  onUpdateFormula: onUpdateCourseFormula,
   onQuickApprove,
 }: CourseSolverCardProps) {
+  const key = courseKey || sigla;
+  const onUnenroll = (_sigla: string) => onUnenrollCourse(key);
+  const onScoreChange = (_sigla: string, block: string, evaluation: string, score: number | null) => onScoreChangeCourse(key, block, evaluation, score);
+  const onUpdateFormula = onUpdateCourseFormula ? (_sigla: string, value: CourseFinalFormula) => onUpdateCourseFormula(key, value) : undefined;
+  const allowCatalog = !externalCourse || externalCourse.source === 'siga';
   const [editorOpen, setEditorOpen] = React.useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = React.useState(false);
   const [showGlobalSim, setShowGlobalSim] = React.useState(false);
@@ -146,6 +158,7 @@ export function CourseSolverCard({
       setResolvedPdfUrl(direct);
       return;
     }
+    if (!allowCatalog) return;
     let mounted = true;
     sigaService.getSyllabusPdfUrl(sigla, sede).then((url) => {
       if (mounted && url) setResolvedPdfUrl(url);
@@ -158,8 +171,8 @@ export function CourseSolverCard({
   const blocks = formula.subFormulas || [];
 
   const hasOfficialCatalogFormula = React.useMemo(
-    () => !!getOfficialSigaFormula(sigla),
-    [sigla]
+    () => allowCatalog && !!getOfficialSigaFormula(sigla),
+    [sigla, allowCatalog]
   );
 
   const handleQuickRestoreOfficial = () => {
@@ -351,7 +364,7 @@ export function CourseSolverCard({
             {courseInfo?.nombre || sigla}
           </h3>
 
-          {courseInfo && (
+          {externalCourse ? <Badge variant="outline" className="text-[11px]">Fuera de la malla · {externalCourse.creditsSct === undefined ? 'SCT sin informar' : `${externalCourse.creditsSct} SCT informados`} · {externalCourse.source === 'manual' ? 'Ingresado por ti' : 'SIGA'}{externalCourse.program ? ` · ${externalCourse.program}` : ''}</Badge> : courseInfo && (
             <Badge
               variant="outline"
               className="border-zinc-800 bg-zinc-950/60 text-zinc-400 text-[11px] font-normal"
@@ -467,7 +480,7 @@ export function CourseSolverCard({
                   ¿Eliminar {courseInfo?.nombre ? `${sigla} - ${courseInfo.nombre}` : sigla} de tus ramos inscritos?
                 </AlertDialogTitle>
                 <AlertDialogDescription>
-                  Se perderán las notas parciales y ajustes de fórmula guardados para este semestre.
+                  Se retirará la configuración activa. Se conservará una copia de las notas parciales y la fórmula en el Historial.
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
@@ -952,6 +965,7 @@ export function CourseSolverCard({
                               : displayLabel}
                           </span>
 
+                          <EvaluationDateButton sigla={key} blockId={block.id} evaluationId={ev.id} evaluationName={displayLabel} />
                           <div className="relative">
                             <input
                               type="number"
@@ -1180,6 +1194,7 @@ export function CourseSolverCard({
             passingGrade={formula.passingGrade}
           />
         </div>
+        {externalCourse && <div className="mt-5"><p className="mb-3 text-xs text-zinc-400">Configura las evaluaciones y ponderaciones según tu programa. La plantilla inicial es editable y no es un reglamento oficial.</p><CourseOrganizerPanel sigla={key} /></div>}
       </CardContent>
 
       {/* Modal de Configuración Interactiva de Fórmula y Requisitos */}
@@ -1188,6 +1203,7 @@ export function CourseSolverCard({
           open={editorOpen}
           onOpenChange={setEditorOpen}
           sigla={sigla}
+          allowCatalog={allowCatalog}
           courseInfo={courseInfo}
           currentFormula={formula}
           sede={sede}

@@ -1,4 +1,5 @@
 import * as React from "react";
+import { ExternalEnrollment } from './ExternalEnrollment';
 import { useAcademicStore } from "@/shared/store/useAcademicStore";
 import {
   Dialog,
@@ -44,6 +45,7 @@ export function EnrollCourseModal({
   const ramos = curriculum.ramos || [];
 
   const [statusTab, setStatusTab] = React.useState<StatusFilterTab>("AVAILABLE");
+  const [source, setSource] = React.useState<'malla' | 'siga' | 'manual'>('malla');
   const [selectedSemester, setSelectedSemester] = React.useState<number | "ALL">(
     "ALL"
   );
@@ -112,7 +114,7 @@ export function EnrollCourseModal({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-lg">
             <GraduationCap className="h-5 w-5 text-[#D99B00]" />
-            <span>Inscribir Asignaturas de la Malla</span>
+            <span>Inscribir Asignaturas</span>
           </DialogTitle>
           <DialogDescription className="text-xs">
             Malla activa: <strong>{curriculum.carrera}</strong> (Plan{" "}
@@ -122,6 +124,10 @@ export function EnrollCourseModal({
           </DialogDescription>
         </DialogHeader>
 
+        <div className="flex flex-wrap gap-2" aria-label="Procedencia del ramo">
+          {([['malla', 'Mi malla'], ['siga', 'Buscar en SIGA'], ['manual', 'Registro externo manual']] as const).map(([value, label]) => <Button key={value} size="sm" variant={source === value ? 'default' : 'outline'} onClick={() => setSource(value)}>{label}</Button>)}
+        </div>
+        {source !== 'malla' ? <ExternalEnrollment mode={source} /> : <>
         {/* Status Filter Tabs */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-1">
           <button
@@ -372,6 +378,7 @@ export function EnrollCourseModal({
             })
           )}
         </div>
+        </>}
       </DialogContent>
     </Dialog>
   );

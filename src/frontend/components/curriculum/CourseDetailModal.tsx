@@ -1,4 +1,5 @@
 import * as React from "react";
+import CourseOrganizerPanel from '@/frontend/components/academic-organizer/CourseOrganizerPanel';
 import {
   Dialog,
   DialogContent,
@@ -645,6 +646,7 @@ export function CourseDetailModal({
           )}
         </div>
 
+        <CourseOrganizerPanel sigla={course.sigla} />
         {/* Quick Actions Footer */}
         <div className="border-t pt-4 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">

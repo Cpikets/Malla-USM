@@ -12,6 +12,7 @@ import {
   PlannerViewMode,
   MoveCourseResult,
   Course,
+  ExternalCourse,
 } from '@/shared/types/academic';
 import {
   planFastestGraduation,
@@ -31,6 +32,12 @@ import { solveCourseStatus } from '@/wolfram-solver/engine/gradeSolver';
 import { solveSubFormulaCourse } from '@/wolfram-solver/engine/subFormulaSolver';
 import { sigaService, getCurrentAcademicSemester } from '@/curricula/services/sigaService';
 import { curriculumService } from '@/curricula/services/curriculumService';
+import type { AcademicOrganizerData, AcademicTask, CourseResource, ManualAcademicEvent, TeachingAssistantship } from '@/shared/types/organizer';
+import { canonicalEvaluation, createEmptyOrganizer, getAcademicContextId, getCanonicalEvaluations, getCourseContext, isAcademicPeriod, isCivilDate, newOrganizerId, reconcileOrganizer, safeWebUrl, validTutorialSlots } from '@/shared/lib/academicOrganizer';
+import { validateAcademicBackup, migrateOrganizer } from '@/shared/lib/organizerBackup';
+import { externalFingerprint, normalizeCourseKey, validCredits, recordCourseId } from '@/shared/lib/courseIdentity';
+import { migrateAcademicIdentity } from '@/shared/lib/academicIdentityMigration';
+import { createDefaultFormulaConfig, syncGroupsFromFormula } from '@/wolfram-solver/templates/defaultTemplates';
 
 export interface EnrollCourseOptions {
   customName?: string;
@@ -39,6 +46,18 @@ export interface EnrollCourseOptions {
 }
 
 export interface AcademicStoreState {
+  externalCourses: Record<string, ExternalCourse>;
+  registerExternalCourse: (input: Omit<ExternalCourse, 'id' | 'contextId'>) => string | null;
+  organizer: AcademicOrganizerData;
+  setAcademicPeriod: (period: string) => void;
+  addManualEvent: (input: Omit<ManualAcademicEvent, 'id'>) => boolean;
+  deleteCalendarEvent: (id: string) => void;
+  addAcademicTask: (input: Omit<AcademicTask, 'id' | 'completed'>) => boolean;
+  completeAcademicTask: (id: string) => void;
+  addCourseResource: (input: Omit<CourseResource, 'id'>) => boolean;
+  setEvaluationMetadata: (sigla: string, blockId: string, evaluationId: string, date: string | null, description: string) => boolean;
+  addManualTutorial: (input: { sigla: string; period: string; contextId?: string; day: number; blocks: number[] }) => boolean;
+  addTeachingAssistantship: (input: Omit<TeachingAssistantship, 'id'>) => boolean;
   // Curriculum configuration
   curriculum: CurriculumPlan;
   activePlanId: string;
@@ -124,7 +143,121 @@ const getSafeStorage = () => {
 
 export const useAcademicStore = create<AcademicStoreState>()(
   persist(
-    (set, get) => ({
+    (rawSet, get) => {
+      const set = (patch: Partial<AcademicStoreState>) => rawSet(before => ({
+        ...patch,
+        organizer: reconcileOrganizer(before, { ...before, ...patch }),
+      }));
+      const archiveReplacedConfiguration = (sigla: string, preserveMetadata = false) => {
+        const { organizer, inProgressCourses } = get();
+        const ref = organizer.activeEnrollments[sigla];
+        if (!ref || !inProgressCourses[sigla]) return organizer;
+        const id = newOrganizerId();
+        const snapshot = { ...ref, id, archivedAt: new Date().toISOString(), config: JSON.parse(JSON.stringify(inProgressCourses[sigla])), evaluationMetadata: organizer.evaluationMetadata.filter(m => m.enrollmentId === ref.id).map(m => ({ ...m, enrollmentId: id })) };
+        return { ...organizer, gradeHistory: [...organizer.gradeHistory, snapshot], evaluationMetadata: preserveMetadata ? organizer.evaluationMetadata : organizer.evaluationMetadata.filter(m => m.enrollmentId !== ref.id) };
+      };
+      return ({
+      externalCourses: {},
+      registerExternalCourse: (input) => {
+        if (!input.sigla.trim() || !input.nombre.trim() || !validCredits(input.creditsSct) || !['siga', 'manual'].includes(input.source)) return null;
+        if (input.source === 'siga' && !input.sigaSigla?.trim()) return null;
+        const state = get();
+        const data = { ...input, sigla: input.sigla.trim().toUpperCase(), nombre: input.nombre.trim(), contextId: getAcademicContextId(state), program: input.program?.trim() || undefined, institution: input.institution?.trim() || undefined };
+        const duplicate = Object.values(state.externalCourses).find(c => externalFingerprint(c) === externalFingerprint(data));
+        const id = duplicate?.id || `external:${newOrganizerId()}`;
+        set({ externalCourses: { ...state.externalCourses, [id]: duplicate || { ...data, id } } });
+        get().enrollCourse(id);
+        return id;
+      },
+      organizer: createEmptyOrganizer(getCurrentAcademicSemester()),
+      setAcademicPeriod: (period) => {
+        if (!isAcademicPeriod(period) || period === get().organizer.activePeriod) return;
+        const state = get();
+        const courses = { ...state.inProgressCourses };
+        const refs = { ...state.organizer.activeEnrollments };
+        for (const sigla of Object.keys(courses)) {
+          const identity = getCourseContext(state, sigla);
+          const previous = [...state.organizer.gradeHistory].reverse().find(h => recordCourseId(h) === identity.courseId && h.period === period && h.contextId === identity.contextId);
+          if (previous) {
+            courses[sigla] = JSON.parse(JSON.stringify(previous.config));
+            refs[sigla] = { id: previous.id, courseId: previous.courseId, contextId: previous.contextId, period, sigla: previous.sigla, courseName: previous.courseName, ...(previous.example ? { example: true } : {}) };
+          }
+        }
+        set({ inProgressCourses: courses, organizer: { ...state.organizer, activePeriod: period, activeEnrollments: refs } });
+      },
+      addManualEvent: (input) => {
+        const context = getCourseContext(get(), input.courseId?.startsWith('external:') ? input.courseId : input.sigla);
+        if (input.courseId && input.courseId !== context.courseId) return false;
+        if (input.contextId !== context.contextId || !input.title.trim() || !isCivilDate(input.date) || !isAcademicPeriod(input.period) || !['certamen', 'control', 'tarea', 'proyecto', 'presentacion', 'personalizado'].includes(input.type)) return false;
+        set({ organizer: { ...get().organizer, manualEvents: [...get().organizer.manualEvents, { ...input, ...context, title: input.title.trim(), id: newOrganizerId() }] } });
+        return true;
+      },
+      deleteCalendarEvent: (id) => {
+        const organizer = get().organizer;
+        set({ organizer: { ...organizer, manualEvents: organizer.manualEvents.filter(e => e.id !== id), evaluationMetadata: organizer.evaluationMetadata.map(m => m.id === id ? { ...m, date: null } : m) } });
+      },
+      addAcademicTask: (input) => {
+        const context = getCourseContext(get(), input.courseId?.startsWith('external:') ? input.courseId : input.sigla);
+        if (input.courseId && input.courseId !== context.courseId) return false;
+        if (input.contextId !== context.contextId || !input.title.trim() || !isCivilDate(input.dueDate) || !isAcademicPeriod(input.period)) return false;
+        set({ organizer: { ...get().organizer, tasks: [...get().organizer.tasks, { ...input, ...context, title: input.title.trim(), id: newOrganizerId(), completed: false }] } });
+        return true;
+      },
+      completeAcademicTask: (id) => set({ organizer: { ...get().organizer, tasks: get().organizer.tasks.map(t => t.id === id ? { ...t, completed: true } : t) } }),
+      addCourseResource: (input) => {
+        const context = getCourseContext(get(), input.courseId?.startsWith('external:') ? input.courseId : input.sigla);
+        if (input.courseId && input.courseId !== context.courseId) return false;
+        if (input.contextId !== context.contextId || !input.title.trim() || !safeWebUrl(input.url)) return false;
+        set({ organizer: { ...get().organizer, resources: [...get().organizer.resources, { ...input, ...context, title: input.title.trim(), url: new URL(input.url).href, id: newOrganizerId() }] } });
+        return true;
+      },
+      setEvaluationMetadata: (sigla, blockId, evaluationId, date, description) => {
+        const norm = normalizeCourseKey(sigla);
+        const state = get();
+        const ref = state.organizer.activeEnrollments[norm];
+        const config = state.inProgressCourses[norm];
+        if (!ref || ref.example || !config || (date !== null && !isCivilDate(date))) return false;
+        const ev = canonicalEvaluation(config, blockId, evaluationId);
+        if (!ev) return false;
+        const previous = state.organizer.evaluationMetadata.find(m => m.enrollmentId === ref.id && m.blockId === ev.blockId && m.evaluationId === ev.evaluationId);
+        const metadata = { id: previous?.id || newOrganizerId(), enrollmentId: ref.id, blockId: ev.blockId, evaluationId: ev.evaluationId, date, description };
+        set({ organizer: { ...state.organizer, evaluationMetadata: [...state.organizer.evaluationMetadata.filter(m => m.id !== metadata.id), metadata] } });
+        return true;
+      },
+      addManualTutorial: (input) => {
+        const state = get();
+        const sigla = normalizeCourseKey(input.sigla);
+        const ref = state.organizer.activeEnrollments[sigla];
+        const contextId = input.contextId || getAcademicContextId(state);
+        if (!ref || !state.inProgressCourses[sigla] || !isAcademicPeriod(input.period) || input.period !== state.organizer.activePeriod || !validTutorialSlots(input.day, input.blocks)) return false;
+        const blocks = [...new Set(input.blocks)].sort((a, b) => a - b);
+        const duplicates = state.organizer.manualTutorials.filter(t => t.enrollmentId === ref.id && t.contextId === contextId && t.period === input.period && t.day === input.day);
+        const newBlocks = blocks.filter(b => !duplicates.some(t => t.blocks.includes(b)));
+        if (!newBlocks.length) return false;
+        set({ organizer: { ...state.organizer, manualTutorials: [...state.organizer.manualTutorials, { ...ref, id: newOrganizerId(), enrollmentId: ref.id, contextId, day: input.day, blocks: newBlocks }] } });
+        return true;
+      },
+      addTeachingAssistantship: (input) => {
+        const state = get();
+        if (!input.sigla.trim() || !input.courseName.trim() || !input.contextId || !isAcademicPeriod(input.period)) return false;
+        if (!Array.isArray(input.slots) || input.slots.length === 0 || input.slots.some(slot => !validTutorialSlots(slot.day, slot.blocks))) return false;
+        const normalized = normalizeCourseKey(input.sigla);
+        const external = input.courseId ? state.externalCourses[input.courseId] : undefined;
+        const curriculumCourse = state.curriculum.ramos.find(course => normalizeCourseKey(course.sigla) === normalized);
+        if (!external && !curriculumCourse) return false;
+        if (external && input.courseId !== external.id) return false;
+        const approved = Object.keys(state.approvedCourses).some(sigla => normalizeCourseKey(sigla) === normalized);
+        const historical = state.organizer.gradeHistory.some(entry => !entry.example && normalizeCourseKey(entry.sigla) === normalized && entry.period !== input.period);
+        if (input.evidence === 'approved' && !approved) return false;
+        if (input.evidence === 'history' && !historical) return false;
+        const candidateCourseId = input.courseId || recordCourseId({ contextId: input.contextId, sigla: normalized });
+        const duplicate = state.organizer.teachingAssistantships.some(entry => entry.period === input.period && entry.contextId === input.contextId && (entry.courseId || recordCourseId(entry)) === candidateCourseId && normalizeCourseKey(entry.sigla) === normalized && JSON.stringify(entry.slots) === JSON.stringify(input.slots));
+        if (duplicate) return false;
+        const slots = input.slots.map(slot => ({ day: slot.day, blocks: [...new Set(slot.blocks)].sort((a, b) => a - b) }));
+        const courseId = candidateCourseId;
+        set({ organizer: { ...state.organizer, teachingAssistantships: [...state.organizer.teachingAssistantships, { ...input, id: newOrganizerId(), courseId, sigla: input.sigla.trim().toUpperCase(), courseName: input.courseName.trim(), slots }] } });
+        return true;
+      },
       curriculum: {
         ...(ici2014Data as CurriculumPlan),
         sede: 'Casa Central Valparaíso',
@@ -319,7 +452,7 @@ export const useAcademicStore = create<AcademicStoreState>()(
       },
 
       setSelectedParallel: (sigla: string, paralelo: string | undefined) => {
-        const norm = sigla.trim().toUpperCase();
+        const norm = normalizeCourseKey(sigla);
         const current = get().inProgressCourses[norm];
         if (!current) return;
         set({
@@ -334,7 +467,8 @@ export const useAcademicStore = create<AcademicStoreState>()(
       },
 
       toggleCourseApproval: (sigla: string, grade?: number) => {
-        const norm = sigla.trim().toUpperCase();
+        const norm = normalizeCourseKey(sigla);
+        if (get().externalCourses[norm] || norm.startsWith('external:')) return;
         const currentApproved = { ...get().approvedCourses };
         const currentInProgress = { ...get().inProgressCourses };
 
@@ -400,7 +534,7 @@ export const useAcademicStore = create<AcademicStoreState>()(
       },
 
       setCourseGrade: (sigla: string, grade: number) => {
-        const norm = sigla.trim().toUpperCase();
+        const norm = normalizeCourseKey(sigla);
         const currentApproved = { ...get().approvedCourses };
         if (currentApproved[norm]) {
           currentApproved[norm] = {
@@ -413,7 +547,14 @@ export const useAcademicStore = create<AcademicStoreState>()(
       },
 
       enrollCourse: (sigla: string, options?: EnrollCourseOptions) => {
-        const norm = sigla.trim().toUpperCase();
+        const norm = normalizeCourseKey(sigla);
+        const external = get().externalCourses[norm];
+        if (norm.startsWith('external:') && !external) return;
+        if (!external && !get().curriculum.ramos.some(r => r.sigla.toUpperCase() === norm)) {
+          const key = get().registerExternalCourse({ sigla: norm, sigaSigla: norm, nombre: options?.customName || norm, source: 'siga', creditsSct: options?.customCreditsSct });
+          if (key && options) get().enrollCourse(key, options);
+          return;
+        }
         const currentInProgress = { ...get().inProgressCourses };
         const currentApproved = { ...get().approvedCourses };
         const courseFromMalla =
@@ -422,7 +563,11 @@ export const useAcademicStore = create<AcademicStoreState>()(
         // If course is not enrolled, initialize with SIGA official formula or smart departmental template
         if (!currentInProgress[norm]) {
           currentInProgress[norm] = {
-            ...createSmartCourseConfig(norm, courseFromMalla),
+            ...(external ? (() => {
+              const template = createDefaultFormulaConfig();
+              const formulaConfig = { ...template, source: 'custom' as const, sourceLabel: 'Plantilla editable de inicio; configura las ponderaciones de tu ramo' };
+              return { sigla: external.sigla, courseId: external.id, customName: external.nombre, customCreditsSct: external.creditsSct, groups: syncGroupsFromFormula(formulaConfig), formulaConfig };
+            })() : { ...createSmartCourseConfig(norm, courseFromMalla), courseId: getCourseContext(get(), norm).courseId }),
             ...(options?.customName ? { customName: options.customName } : {}),
             ...(options?.customCreditsSct !== undefined
               ? { customCreditsSct: options.customCreditsSct }
@@ -445,7 +590,7 @@ export const useAcademicStore = create<AcademicStoreState>()(
         }
 
         // If it was marked as approved, un-approve it because it is being taken now
-        if (currentApproved[norm]) {
+        if (!external && currentApproved[norm]) {
           delete currentApproved[norm];
         }
 
@@ -457,7 +602,7 @@ export const useAcademicStore = create<AcademicStoreState>()(
       },
 
       unenrollCourse: (sigla: string) => {
-        const norm = sigla.trim().toUpperCase();
+        const norm = normalizeCourseKey(sigla);
         const currentInProgress = { ...get().inProgressCourses };
         if (currentInProgress[norm]) {
           delete currentInProgress[norm];
@@ -478,7 +623,10 @@ export const useAcademicStore = create<AcademicStoreState>()(
         delete currentApproved[norm];
         currentInProgress[norm] = createInf292ExampleScenario();
 
+        const exampleOrganizer = archiveReplacedConfiguration(norm);
+        const exampleRef = exampleOrganizer.activeEnrollments[norm] || { ...getCourseContext(get(), norm), id: newOrganizerId(), period: exampleOrganizer.activePeriod };
         set({
+          organizer: { ...exampleOrganizer, activeEnrollments: { ...exampleOrganizer.activeEnrollments, [norm]: { ...exampleRef, example: true } } },
           inProgressCourses: currentInProgress,
           approvedCourses: currentApproved,
           selectedCourseSigla: norm,
@@ -491,7 +639,7 @@ export const useAcademicStore = create<AcademicStoreState>()(
         evalId: string,
         score: number | null
       ) => {
-        const norm = sigla.trim().toUpperCase();
+        const norm = normalizeCourseKey(sigla);
         const course = get().inProgressCourses[norm];
         if (!course) return;
 
@@ -548,7 +696,7 @@ export const useAcademicStore = create<AcademicStoreState>()(
         evalId: string,
         score: number | null
       ) => {
-        const norm = sigla.trim().toUpperCase();
+        const norm = normalizeCourseKey(sigla);
         const baseCourse = get().inProgressCourses[norm];
         if (!baseCourse) return;
 
@@ -603,7 +751,7 @@ export const useAcademicStore = create<AcademicStoreState>()(
       },
 
       setRecoveryScore: (sigla: string, groupId: string, score: number | null) => {
-        const norm = sigla.trim().toUpperCase();
+        const norm = normalizeCourseKey(sigla);
         const course = get().inProgressCourses[norm];
         if (!course) return;
 
@@ -630,12 +778,14 @@ export const useAcademicStore = create<AcademicStoreState>()(
         sigla: string,
         updater: (config: EnrolledCourseConfig) => EnrolledCourseConfig
       ) => {
-        const norm = sigla.trim().toUpperCase();
+        const norm = normalizeCourseKey(sigla);
         const current = get().inProgressCourses[norm];
         if (!current) return;
 
         const updated = updater(JSON.parse(JSON.stringify(current)));
+        const identityChanged = JSON.stringify(getCanonicalEvaluations(current)) !== JSON.stringify(getCanonicalEvaluations(updated));
         set({
+          ...(identityChanged ? { organizer: archiveReplacedConfiguration(norm, true) } : {}),
           inProgressCourses: {
             ...get().inProgressCourses,
             [norm]: updated,
@@ -657,16 +807,19 @@ export const useAcademicStore = create<AcademicStoreState>()(
       },
 
       resetToTemplate: (sigla: string) => {
-        const norm = sigla.trim().toUpperCase();
+        const norm = normalizeCourseKey(sigla);
         const current = get().inProgressCourses[norm];
         if (current) {
           const courseFromMalla =
             get().curriculum.ramos.find((r) => r.sigla.toUpperCase() === norm) || null;
+          const resetOrganizer = archiveReplacedConfiguration(norm);
+          const resetRef = resetOrganizer.activeEnrollments[norm];
           set({
+            organizer: resetRef ? { ...resetOrganizer, activeEnrollments: { ...resetOrganizer.activeEnrollments, [norm]: { ...resetRef, example: false } } } : resetOrganizer,
             inProgressCourses: {
               ...get().inProgressCourses,
               [norm]: {
-                ...createSmartCourseConfig(norm, courseFromMalla),
+                ...(get().externalCourses[norm] ? { ...current, formulaConfig: { ...createDefaultFormulaConfig(), source: 'custom' as const, sourceLabel: 'Plantilla editable de inicio; configura las ponderaciones de tu ramo' }, groups: syncGroupsFromFormula(createDefaultFormulaConfig()) } : createSmartCourseConfig(norm, courseFromMalla)),
                 selectedParallel: current.selectedParallel,
                 customName: current.customName,
                 customCreditsSct: current.customCreditsSct,
@@ -677,6 +830,7 @@ export const useAcademicStore = create<AcademicStoreState>()(
       },
 
       importJSON: (data: string): boolean => {
+        if (!validateAcademicBackup(data)) return false;
         const res = sigaService.importBackup(data);
         if (!res.success || !res.data) {
           return false;
@@ -684,10 +838,20 @@ export const useAcademicStore = create<AcademicStoreState>()(
 
         const nextPlanId = res.data.activePlanId || get().activePlanId;
         const defaultTotal = get().curriculum.semestres_totales || 11;
-        set({
+        const source = JSON.parse(data);
+        const payload = source.data || source;
+        const restoredOrganizer = migrateOrganizer(payload.organizer, getCurrentAcademicSemester());
+        const restoredCurriculum = payload.curriculum || get().curriculum;
+        const restoredCourses = res.data.inProgressCourses || {};
+        const restored = migrateAcademicIdentity({ ...get(), externalCourses: payload.externalCourses || {}, activePlanId: nextPlanId, curriculum: restoredCurriculum, organizer: restoredOrganizer, inProgressCourses: restoredCourses });
+        rawSet({
+          organizer: reconcileOrganizer(restored, restored),
+          externalCourses: restored.externalCourses,
+          curriculum: restoredCurriculum,
+          selectedCourseSigla: null,
           activePlanId: nextPlanId,
           approvedCourses: res.data.approvedCourses || {},
-          inProgressCourses: res.data.inProgressCourses || {},
+          inProgressCourses: restored.inProgressCourses,
           milestones:
             Array.isArray(res.data.milestones) && res.data.milestones.length > 0
               ? res.data.milestones
@@ -698,11 +862,13 @@ export const useAcademicStore = create<AcademicStoreState>()(
           customMaxSemester: res.data.customMaxSemester || defaultTotal,
         });
 
-        if (res.data.activePlanId && res.data.activePlanId !== get().curriculum.codigo_plan) {
+        if (!payload.curriculum && res.data.activePlanId && res.data.activePlanId !== get().curriculum.codigo_plan) {
           curriculumService
             .getCurriculum(res.data.activePlanId)
             .then((plan) => {
-              useAcademicStore.setState({ curriculum: plan });
+              const current = useAcademicStore.getState();
+              if (current.activePlanId !== res.data!.activePlanId) return;
+              useAcademicStore.setState({ curriculum: plan, organizer: reconcileOrganizer(current, { ...current, curriculum: plan }) });
             })
             .catch(() => {
               // Keeps current curriculum if offline
@@ -713,7 +879,7 @@ export const useAcademicStore = create<AcademicStoreState>()(
       },
 
       exportJSON: (): string => {
-        return sigaService.exportBackup({
+        const original = JSON.parse(sigaService.exportBackup({
           activePlanId: get().activePlanId,
           approvedCourses: get().approvedCourses,
           inProgressCourses: get().inProgressCourses,
@@ -722,12 +888,15 @@ export const useAcademicStore = create<AcademicStoreState>()(
           plannedSemesterOverrides: get().plannedSemesterOverrides,
           maxCreditsPerSemester: get().maxCreditsPerSemester,
           customMaxSemester: get().customMaxSemester,
-        });
+        }));
+        return JSON.stringify({ ...original, version: '1.6.0', data: { ...original.data, externalCourses: get().externalCourses, curriculum: get().curriculum, organizer: get().organizer } }, null, 2);
       },
 
       resetAll: () => {
         const defaultTotal = get().curriculum.semestres_totales || 11;
-        set({
+        rawSet({
+          externalCourses: {},
+          organizer: createEmptyOrganizer(getCurrentAcademicSemester()),
           approvedCourses: {},
           inProgressCourses: {},
           selectedCourseSigla: null,
@@ -797,20 +966,20 @@ export const useAcademicStore = create<AcademicStoreState>()(
           percentProgress: Math.min(100, Math.round(percentProgress * 10) / 10),
           gpa: Math.round(gpa * 10) / 10,
           approvedCoursesCount: approvedInPlanCount,
-          inProgressCoursesCount: Object.keys(inProgressCourses).length,
+          inProgressCoursesCount: Object.keys(inProgressCourses).filter(key => !get().externalCourses[key] && ramos.some(r => r.sigla.toUpperCase() === key)).length,
           totalCoursesCount: ramos.length,
         };
       },
 
       getCourseSolveResult: (sigla: string): CourseSolveResult | null => {
-        const norm = sigla.trim().toUpperCase();
+        const norm = normalizeCourseKey(sigla);
         const config = get().inProgressCourses[norm];
         if (!config) return null;
         return solveCourseStatus(config, get().curriculum.escala_notas.aprobacion);
       },
 
       getSubFormulaSolveResult: (sigla: string): SubFormulaCourseSolveResult | null => {
-        const norm = sigla.trim().toUpperCase();
+        const norm = normalizeCourseKey(sigla);
         const config = get().inProgressCourses[norm];
         if (!config) return null;
         const formulaConfig = ensureFormulaConfig(config);
@@ -819,10 +988,11 @@ export const useAcademicStore = create<AcademicStoreState>()(
           get().curriculum.escala_notas.aprobacion
         );
       },
-    }),
+    });
+    },
     {
       name: 'sansano-academic-tracker-v1',
-      version: 1,
+      version: 3,
       storage: createJSONStorage(getSafeStorage),
       migrate: (persistedState: any) => {
         if (!persistedState) return persistedState;
@@ -844,9 +1014,18 @@ export const useAcademicStore = create<AcademicStoreState>()(
         if (!persistedState.inProgressCourses || typeof persistedState.inProgressCourses !== 'object') {
           persistedState.inProgressCourses = {};
         }
+        persistedState.organizer = migrateOrganizer(persistedState.organizer, getCurrentAcademicSemester());
         return persistedState;
       },
+      merge: (persistedState, currentState) => {
+        const restored = { ...currentState, ...(persistedState as Partial<AcademicStoreState>) };
+        restored.organizer = migrateOrganizer(restored.organizer, getCurrentAcademicSemester());
+        const identified = migrateAcademicIdentity(restored);
+        return { ...identified, organizer: reconcileOrganizer(identified, identified) };
+      },
       partialize: (state) => ({
+        externalCourses: state.externalCourses,
+        organizer: state.organizer,
         activePlanId: state.activePlanId,
         curriculum: state.curriculum,
         approvedCourses: state.approvedCourses,
@@ -869,7 +1048,9 @@ export const useAcademicStore = create<AcademicStoreState>()(
                 Array.isArray(plan.ramos) &&
                 plan.ramos.length > 0
               ) {
-                useAcademicStore.setState({ curriculum: plan });
+                const current = useAcademicStore.getState();
+                if (current.activePlanId !== state.activePlanId) return;
+                useAcademicStore.setState({ curriculum: plan, organizer: reconcileOrganizer(current, { ...current, curriculum: plan }) });
               }
             })
             .catch(() => {

@@ -323,6 +323,7 @@ export function Navbar({ activeTab, onTabChange }: NavbarProps) {
               <BarChart3 className="h-4 w-4" />
               <span>Titulación &amp; Estadísticas</span>
             </button>
+            <button onClick={() => onTabChange('calendar')} className={`flex items-center gap-2 px-3 sm:px-4 py-2 text-xs sm:text-sm font-semibold rounded-md transition-all whitespace-nowrap ${activeTab === 'calendar' ? 'bg-[#002B49] text-white shadow-sm' : 'text-muted-foreground hover:text-foreground hover:bg-muted'}`}><Calendar className="h-4 w-4" /><span>Calendario académico</span></button>
           </div>
         </div>
       </header>
@@ -469,7 +470,7 @@ export function Navbar({ activeTab, onTabChange }: NavbarProps) {
               ¿Reiniciar todo el avance académico?
             </DialogTitle>
             <DialogDescription>
-              Esta acción eliminará todas las asignaturas aprobadas, notas ingresadas, configuraciones de ramos en curso e hitos de titulación. No se puede deshacer.
+              Esta acción eliminará todas las asignaturas aprobadas, notas ingresadas, configuraciones de ramos en curso, hitos de titulación, calendario, tareas, recursos, ayudantías e historial. No se puede deshacer.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="mt-4 gap-2">

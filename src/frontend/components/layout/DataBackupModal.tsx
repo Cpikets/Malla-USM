@@ -81,6 +81,7 @@ export function DataBackupModal({ open, onOpenChange }: DataBackupModalProps) {
       return;
     }
 
+    if (typeof window !== 'undefined' && !window.confirm('Restaurar reemplazará los datos académicos actuales, incluido el organizador y el historial. Exporta primero una copia si deseas conservarlos. ¿Continuar?')) return;
     try {
       const success = importJSON(importInput);
       if (success) {
@@ -115,7 +116,7 @@ export function DataBackupModal({ open, onOpenChange }: DataBackupModalProps) {
             Copia de Seguridad y Restauración
           </DialogTitle>
           <DialogDescription>
-            Exporta tu progreso académico e historial de notas en formato JSON, o restaura un respaldo previo.
+            Exporta tu progreso, calendario, tareas, recursos e historial de notas en formato JSON. Los datos se guardan en este navegador y no se sincronizan entre dispositivos o sitios.
           </DialogDescription>
         </DialogHeader>
 
@@ -235,7 +236,7 @@ export function DataBackupModal({ open, onOpenChange }: DataBackupModalProps) {
                 className="gap-2"
               >
                 <Upload className="h-4 w-4 text-secondary" />
-                Restaurar Datos
+              Restaurar Datos
               </Button>
             </div>
           </TabsContent>

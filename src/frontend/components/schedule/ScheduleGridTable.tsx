@@ -4,6 +4,7 @@ import { Badge } from "@/frontend/components/ui/badge";
 import { Calendar, Clock, Eye, MapPin } from "lucide-react";
 
 export interface ScheduledCellEntry {
+  courseKey?: string;
   sigla: string;
   nombre: string;
   paralelo: string;
@@ -12,6 +13,9 @@ export interface ScheduledCellEntry {
   profesor: string;
   color: string;
   isPreview?: boolean;
+  isManual?: boolean;
+  isTeaching?: boolean;
+  manualBlocks?: number[];
 }
 
 export interface ScheduleGridTableProps {
@@ -96,7 +100,7 @@ export function ScheduleGridTable({
                         <div className="space-y-1">
                           {entries.map((entry) => (
                             <div
-                              key={`${entry.sigla}-${entry.paralelo}-${
+                              key={`${entry.courseKey || entry.sigla}-${entry.paralelo}-${
                                 entry.isPreview ? "prev" : "fixed"
                               }`}
                               className={`p-1.5 rounded border text-[11px] leading-tight shadow-2xs transition-all ${
@@ -128,7 +132,7 @@ export function ScheduleGridTable({
                                   {entry.sigla}
                                 </span>
                                 <span className="text-[10px] px-1 rounded bg-muted font-normal">
-                                  {entry.tipo} • P{entry.paralelo}
+                                  {entry.isTeaching ? 'Ayudantía impartida' : entry.isManual ? 'Ayu • Manual' : <>{entry.tipo} • P{entry.paralelo}</>}
                                 </span>
                               </div>
                               <div className="text-[10px] text-muted-foreground truncate mt-0.5">

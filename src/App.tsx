@@ -6,6 +6,7 @@ import { SemesterSolver } from "@/frontend/components/solver/SemesterSolver";
 import { SemesterScheduleView } from "@/frontend/components/schedule/SemesterScheduleView";
 import { AnalyticsDashboard } from "@/frontend/components/analytics/AnalyticsDashboard";
 import { useAcademicStore } from "@/shared/store/useAcademicStore";
+import CalendarView from '@/frontend/components/calendar/CalendarView';
 
 export default function App() {
   const [activeTab, setActiveTab] = React.useState<string>("curriculum");
@@ -46,6 +47,7 @@ export default function App() {
             <AnalyticsDashboard />
           </div>
         )}
+        {activeTab === 'calendar' && <div className="space-y-4 animate-in fade-in-50 duration-200"><CalendarView /></div>}
       </main>
 
       {/* Modern Institutional Footer */}

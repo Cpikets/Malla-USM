@@ -34,6 +34,7 @@ import {
 } from "lucide-react";
 
 interface FormulaEditorModalProps {
+  allowCatalog?: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   sigla: string;
@@ -69,6 +70,7 @@ function resizeEvaluations(
 }
 
 export function FormulaEditorModal({
+  allowCatalog = true,
   open,
   onOpenChange,
   sigla,
@@ -117,7 +119,7 @@ export function FormulaEditorModal({
     setPdfUrl(initialPdf);
 
     if (!initialPdf) {
-      sigaService.getSyllabusPdfUrl(sigla, sede).then((url) => {
+      if (allowCatalog) sigaService.getSyllabusPdfUrl(sigla, sede).then((url) => {
         if (url) setPdfUrl(url);
       });
     }
@@ -376,6 +378,7 @@ export function FormulaEditorModal({
                 variant="outline"
                 size="sm"
                 onClick={handleLoadCourseDefault}
+                disabled={!allowCatalog}
                 className="h-7 px-2.5 text-[11px] gap-1 border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800"
               >
                 <RotateCcw className="h-3 w-3 text-amber-400" />

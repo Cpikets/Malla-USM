@@ -201,12 +201,26 @@ export interface CourseFinalFormula {
 }
 
 export interface EnrolledCourseConfig {
+  courseId?: string;
   sigla: string;
   selectedParallel?: string;
   customName?: string;
   customCreditsSct?: number;
   groups: EvaluationGroup[];
   formulaConfig?: CourseFinalFormula;
+}
+
+/** Identity of a personal course is independent of its official/display code. */
+export interface ExternalCourse {
+  id: string;
+  sigla: string;
+  sigaSigla?: string;
+  nombre: string;
+  source: 'manual' | 'siga';
+  contextId: string;
+  program?: string;
+  institution?: string;
+  creditsSct?: number;
 }
 
 export type SubFormulaSolverStatus =

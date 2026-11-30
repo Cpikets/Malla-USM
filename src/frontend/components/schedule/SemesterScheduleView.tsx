@@ -60,6 +60,10 @@ import {
   ScheduleOptimizationStrategy,
 } from "./scheduleOptimizer";
 import { ScheduleGridTable, ScheduledCellEntry } from "./ScheduleGridTable";
+import { ManualTutorialDialog } from './ManualTutorialDialog';
+import { TeachingAssistantships } from './TeachingAssistantships';
+import { getAcademicContextId, getManualTutorials } from '@/shared/lib/academicOrganizer';
+import { courseQuerySigla } from '@/shared/lib/courseIdentity';
 
 const SEDES_USM = [
   "Casa Central Valparaíso",
@@ -84,9 +88,13 @@ export function SemesterScheduleView() {
   const {
     curriculum,
     inProgressCourses,
+    externalCourses,
     enrollCourse,
     unenrollCourse,
     setSelectedParallel,
+    activePlanId,
+    organizer,
+    setAcademicPeriod,
   } = useAcademicStore();
 
   const [selectedSede, setSelectedSede] = React.useState<string>(
@@ -97,7 +105,7 @@ export function SemesterScheduleView() {
   );
   const [periods, setPeriods] = React.useState<string[]>([]);
   const [selectedPeriod, setSelectedPeriod] = React.useState<string>(() =>
-    getCurrentAcademicSemester()
+    organizer.activePeriod || getCurrentAcademicSemester()
   );
   const [periodCatalog, setPeriodCatalog] = React.useState<SigaCatalogCourse[]>(
     []
@@ -139,6 +147,15 @@ export function SemesterScheduleView() {
 
   const optimizerRef = React.useRef<HTMLDivElement>(null);
   const activeComboPreview = hoveredCombo || previewCombo;
+  const scheduleContextId = getAcademicContextId({ activePlanId, curriculum }, selectedSede, selectedJornada);
+  const manualTutorials = Object.keys(inProgressCourses).flatMap(sigla => getManualTutorials(useAcademicStore.getState(), sigla, selectedPeriod, scheduleContextId));
+  const offeredBlocks = periodCatalog.flatMap(c => c.parallels.flatMap(p => p.horario || []));
+  const manualAllowedDays = [...new Set(offeredBlocks.map(b => b.dia))].filter(d => d >= 0 && d <= 6).sort();
+  const manualAllowedBlocks = [...new Set(offeredBlocks.map(b => b.bloque))].filter(b => b >= 1 && b <= 16).sort((a, b) => a - b);
+
+  React.useEffect(() => {
+    if (selectedPeriod) setAcademicPeriod(selectedPeriod);
+  }, [selectedPeriod, setAcademicPeriod]);
 
   // Sync default sede/jornada when curriculum changes
   React.useEffect(() => {
@@ -208,8 +225,10 @@ export function SemesterScheduleView() {
         const nextMap: Record<string, CourseParallel[]> = {};
         await Promise.all(
           enrolledSiglas.map(async (sigla) => {
+            const querySigla = courseQuerySigla(sigla, inProgressCourses, externalCourses);
+            if (!querySigla) { nextMap[sigla] = []; return; }
             const list = await getCourseParallels(
-              sigla,
+              querySigla,
               selectedSede,
               selectedJornada,
               selectedPeriod || undefined
@@ -381,9 +400,10 @@ export function SemesterScheduleView() {
             if (dia === 5) saturdayUsed = true;
             const cellKey = `${dia}-${pairObj.pair}`;
             if (!map[cellKey]) map[cellKey] = [];
-            if (!map[cellKey].some((e) => e.sigla === sigla && !e.isPreview)) {
+            if (!map[cellKey].some((e) => (e.courseKey || e.sigla) === sigla && !e.isPreview)) {
               map[cellKey].push({
-                sigla,
+                courseKey: sigla,
+                sigla: config.sigla,
                 nombre: courseName,
                 paralelo: parId,
                 tipo: matchingBlock.tipo,
@@ -422,7 +442,8 @@ export function SemesterScheduleView() {
               const cellKey = `${dia}-${pairObj.pair}`;
               if (!map[cellKey]) map[cellKey] = [];
               map[cellKey].push({
-                sigla,
+                courseKey: sigla,
+                sigla: inProgressCourses[sigla]?.sigla || sigla,
                 nombre: courseName,
                 paralelo: parallel.paralelo,
                 tipo: matchingBlock.tipo,
@@ -456,6 +477,47 @@ export function SemesterScheduleView() {
       entries: ScheduledCellEntry[];
     }> = [];
 
+    // Manual tutorials stay separate from SIGA catalog and optimizer inputs.
+    for (const tutorial of manualTutorials) {
+      const tutorialKey = enrolledSiglas.find(key => organizer.activeEnrollments[key]?.id === tutorial.enrollmentId) || tutorial.sigla;
+      const index = enrolledSiglas.indexOf(tutorialKey);
+      const course = curriculum.ramos.find(r => r.sigla === tutorialKey);
+      const color = (course && curriculum.areas[course.area]?.color) || COURSE_PALETTE[Math.max(0, index) % COURSE_PALETTE.length];
+      const selected = (parallelsByCourse[tutorialKey] || []).find(p => p.paralelo === inProgressCourses[tutorialKey]?.selectedParallel);
+      const blocks = tutorial.blocks.filter(block => !selected?.horario.some(b => b.dia === tutorial.day && b.bloque === block && b.tipo.toLowerCase().startsWith('ayu')));
+      for (const block of blocks) { uniqueDayBlockSet.add(`${tutorial.day}-${block}`); activeDaysSet.add(tutorial.day); }
+      for (const pair of USM_BLOCK_PAIRS) {
+        const matching = blocks.filter(b => pair.blocks.includes(b));
+        if (!matching.length) continue;
+        const key = `${tutorial.day}-${pair.pair}`;
+        const entries = map[key] || (map[key] = []);
+        const previous = entries.find(e => e.isManual && (e.courseKey || e.sigla) === tutorialKey);
+        if (previous) previous.manualBlocks = [...new Set([...(previous.manualBlocks || []), ...matching])];
+        else entries.push({ courseKey: tutorialKey, sigla: tutorial.sigla, nombre: tutorial.courseName, paralelo: '', tipo: 'Ayu', sala: '', profesor: '', color, isManual: true, manualBlocks: matching });
+        if (tutorial.day === 5) saturdayUsed = true;
+        if (tutorial.day === 6) sundayUsed = true;
+      }
+    }
+
+    // Teaching activities have their own identity and do not require enrollment.
+    for (const activity of organizer.teachingAssistantships) {
+      if (activity.period !== selectedPeriod || activity.contextId !== scheduleContextId) continue;
+      for (const slot of activity.slots) {
+        for (const block of slot.blocks) { uniqueDayBlockSet.add(`${slot.day}-${block}`); activeDaysSet.add(slot.day); }
+        for (const pair of USM_BLOCK_PAIRS) {
+          const matching = slot.blocks.filter(block => pair.blocks.includes(block));
+          if (!matching.length) continue;
+          const key = `${slot.day}-${pair.pair}`;
+          const entries = map[key] || (map[key] = []);
+          const previous = entries.find(entry => entry.courseKey === `teaching:${activity.id}`);
+          if (previous) previous.manualBlocks = [...new Set([...(previous.manualBlocks || []), ...matching])];
+          else entries.push({ courseKey: `teaching:${activity.id}`, sigla: activity.sigla, nombre: activity.courseName, paralelo: '', tipo: 'Ayudantía impartida', sala: '', profesor: '', color: '#7C3AED', isManual: true, isTeaching: true, manualBlocks: matching });
+        }
+        if (slot.day === 5) saturdayUsed = true;
+        if (slot.day === 6) sundayUsed = true;
+      }
+    }
+
     // Conflict list for enrolled courses (stable, prevents layout shift during hover preview)
     for (const [key, entries] of Object.entries(map)) {
       const targetEntries = entries.filter((e) => !e.isPreview);
@@ -485,6 +547,9 @@ export function SemesterScheduleView() {
     curriculum,
     hoveredPreview,
     activeComboPreview,
+    organizer,
+    selectedPeriod,
+    scheduleContextId,
   ]);
 
   // Reset optimization preview when enrolled courses change
@@ -660,21 +725,24 @@ export function SemesterScheduleView() {
         for (const entry of entries) {
           const eventDate = new Date(baseMonday);
           eventDate.setDate(baseMonday.getDate() + dia);
-          const dtStart = fmtDate(eventDate, startStr);
-          const dtEnd = fmtDate(eventDate, endStr);
+          const manualStart = entry.isManual && entry.manualBlocks?.length ? Math.min(...entry.manualBlocks) : null;
+          const manualEnd = entry.isManual && entry.manualBlocks?.length ? Math.max(...entry.manualBlocks) : null;
+          const offsetTime = (time: string, minutes: number) => { const [h, m] = time.split(':').map(Number); const total = h * 60 + m + minutes; return `${pad(Math.floor(total / 60))}:${pad(total % 60)}`; };
+          const dtStart = fmtDate(eventDate, manualStart === pairObj.blocks[1] ? offsetTime(startStr, 35) : startStr);
+          const dtEnd = fmtDate(eventDate, manualEnd === pairObj.blocks[0] ? offsetTime(startStr, 35) : endStr);
           lines.push("BEGIN:VEVENT");
           lines.push(
-            `UID:${entry.sigla}-${entry.paralelo}-${dia}-${pairObj.pair}@malla-usm`
+            `UID:${encodeURIComponent(entry.courseKey || entry.sigla)}-${entry.paralelo}-${dia}-${pairObj.pair}@malla-usm`
           );
           lines.push(`DTSTAMP:${dtStampUtc}`);
           lines.push(`DTSTART;TZID=America/Santiago:${dtStart}`);
           lines.push(`DTEND;TZID=America/Santiago:${dtEnd}`);
           lines.push("RRULE:FREQ=WEEKLY;COUNT=17");
           lines.push(
-            `SUMMARY:${escapeIcsText(`${entry.sigla} (${entry.tipo}) - Par. ${entry.paralelo}`)}`
+            `SUMMARY:${escapeIcsText(entry.isTeaching ? `${entry.sigla} (Ayudantía impartida)` : entry.isManual ? `${entry.sigla} (Ayu manual)` : `${entry.sigla} (${entry.tipo}) - Par. ${entry.paralelo}`)}`
           );
           lines.push(
-            `DESCRIPTION:${escapeIcsText(`${entry.nombre}\nProfesor: ${entry.profesor || "Por definir"}`)}`
+            `DESCRIPTION:${escapeIcsText(entry.isTeaching ? `${entry.nombre}\nAyudantía impartida` : entry.isManual ? `${entry.nombre}\nAyudantía manual` : `${entry.nombre}\nProfesor: ${entry.profesor || "Por definir"}`)}`
           );
           if (entry.sala) {
             lines.push(`LOCATION:${escapeIcsText(`Sala ${entry.sala} (${selectedSede})`)}`);
@@ -886,7 +954,7 @@ export function SemesterScheduleView() {
                     <span>Auto-asignar 1-Clic</span>
                   </Button>
 
-                  {assignedCoursesCount > 0 && (
+                  {(assignedCoursesCount > 0 || organizer.teachingAssistantships.some(activity => activity.period === selectedPeriod && activity.contextId === scheduleContextId) || manualTutorials.length > 0) && (
                     <Button
                       type="button"
                       variant="outline"
@@ -1074,6 +1142,7 @@ export function SemesterScheduleView() {
                 </CardTitle>
                 <CardDescription className="text-xs mt-0.5">
                   Evalúa combinaciones de paralelos para eliminar choques, reducir bloques ventana y maximizar días libres.
+                  {(manualTutorials.length > 0 || organizer.teachingAssistantships.some(activity => activity.period === selectedPeriod && activity.contextId === scheduleContextId)) && <span className="block mt-1">Las sugerencias consideran los paralelos SIGA. Comprueba las ayudantías en la cuadrícula y su diagnóstico de topes al aplicar una opción.</span>}
                 </CardDescription>
               </div>
 
@@ -1440,7 +1509,7 @@ export function SemesterScheduleView() {
                             variant="outline"
                             className="font-mono text-[11px]"
                           >
-                            {sigla}
+                            {enrolledCfg.sigla}
                           </Badge>
                           {selectedParId ? (
                             <Badge variant="default" className="text-[10px]">
@@ -1448,7 +1517,7 @@ export function SemesterScheduleView() {
                             </Badge>
                           ) : (
                             <Badge variant="warning" className="text-[10px]">
-                              Elige paralelo
+                              {externalCourses[sigla]?.source === 'manual' ? 'Sin horario SIGA' : 'Elige paralelo'}
                             </Badge>
                           )}
                         </div>
@@ -1481,6 +1550,7 @@ export function SemesterScheduleView() {
                   </CardHeader>
 
                   <CardContent className="p-3 pt-0 space-y-2">
+                    <ManualTutorialDialog sigla={sigla} period={selectedPeriod} contextId={scheduleContextId} allowedDays={manualAllowedDays} allowedBlocks={manualAllowedBlocks} />
                     {parList.length === 0 ? (
                       <p className="text-[11px] text-muted-foreground italic">
                         Sin paralelos publicados en {selectedSede} (
@@ -1607,6 +1677,7 @@ export function SemesterScheduleView() {
         />
       </div>
 
+      <TeachingAssistantships period={selectedPeriod} contextId={scheduleContextId} />
       {/* Shared Enrollment Modal filtered by Malla states */}
       <EnrollCourseModal
         open={enrollModalOpen}

@@ -6,6 +6,7 @@ import {
 } from "@/wolfram-solver/templates/defaultTemplates";
 import { CourseSolverCard } from "./CourseSolverCard";
 import { EnrollCourseModal } from "./EnrollCourseModal";
+import { GradeHistoryDialog } from './GradeHistoryDialog';
 import { Button } from "@/frontend/components/ui/button";
 import {
   Plus,
@@ -19,6 +20,7 @@ export function SemesterSolver() {
   const {
     curriculum,
     inProgressCourses,
+    externalCourses,
     unenrollCourse,
     loadInf292Example,
     setSubFormulaEvaluationScore,
@@ -35,20 +37,26 @@ export function SemesterSolver() {
   const semesterMetrics = React.useMemo(() => {
     let sct = 0;
     let usm = 0;
+    let externalSct = 0;
+    let unknownSct = 0;
     for (const sigla of enrolledSiglas) {
       const course = curriculum.ramos.find(
         (r) => r.sigla.toUpperCase() === sigla.toUpperCase()
       );
       const enrolledCfg = inProgressCourses[sigla];
-      if (course) {
+      const external = externalCourses[sigla];
+      if (external) {
+        if (external.creditsSct === undefined) unknownSct++;
+        else externalSct += external.creditsSct;
+      } else if (course) {
         sct += course.creditos_sct || 0;
         usm += course.creditos_usm || 0;
       } else if (enrolledCfg?.customCreditsSct) {
         sct += enrolledCfg.customCreditsSct;
       }
     }
-    return { sct, usm };
-  }, [curriculum.ramos, enrolledSiglas, inProgressCourses]);
+    return { sct: sct + externalSct, usm, externalSct, unknownSct };
+  }, [curriculum.ramos, enrolledSiglas, inProgressCourses, externalCourses]);
 
   return (
     <div className="space-y-6">
@@ -79,6 +87,7 @@ export function SemesterSolver() {
             <Sparkles className="h-4 w-4 text-amber-400 shrink-0" />
             <span>Cargar Ejemplo INF-292</span>
           </Button>
+          <GradeHistoryDialog />
         </div>
 
         {/* Right: Inline Semester Metrics */}
@@ -102,7 +111,7 @@ export function SemesterSolver() {
               </strong>{" "}
               SCT{" "}
               <span className="text-zinc-500 font-normal">
-                ({semesterMetrics.usm} USM)
+                ({semesterMetrics.usm} USM de malla; {semesterMetrics.externalSct} SCT externos conocidos{semesterMetrics.unknownSct ? `; ${semesterMetrics.unknownSct} sin SCT informado` : ''})
               </span>
             </span>
           </div>
@@ -166,6 +175,7 @@ export function SemesterSolver() {
         <div className="space-y-5">
           {enrolledSiglas.map((sigla) => {
             const courseConfig = inProgressCourses[sigla];
+            const external = externalCourses[sigla];
             if (!courseConfig) return null;
 
             const formula = ensureFormulaConfig(courseConfig);
@@ -179,7 +189,7 @@ export function SemesterSolver() {
               (courseConfig.customName
                 ? {
                     id: 0,
-                    sigla,
+                    sigla: courseConfig.sigla,
                     nombre: courseConfig.customName,
                     semestre: 0,
                     creditos_usm: 0,
@@ -196,7 +206,9 @@ export function SemesterSolver() {
             return (
               <CourseSolverCard
                 key={sigla}
-                sigla={sigla}
+                courseKey={sigla}
+                externalCourse={external}
+                sigla={courseConfig.sigla}
                 formula={formula}
                 courseInfo={courseInfo}
                 areaInfo={areaInfo}
@@ -213,7 +225,7 @@ export function SemesterSolver() {
                     groups: syncGroupsFromFormula(newFormula),
                   }))
                 }
-                onQuickApprove={(s, grade) => toggleCourseApproval(s, grade)}
+                onQuickApprove={external ? undefined : (s, grade) => toggleCourseApproval(s, grade)}
               />
             );
           })}
