@@ -7,9 +7,10 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
+    "calendar:server": "node scripts/calendar-subscription-server.mjs",
     "sync:data": "node scripts/sync-upstream-data.mjs",
     "extract:formulas": "node scripts/extract-siga-formulas.mjs",
-    "test": "tsx src/wolfram-solver/tests/subFormulaSolver.test.ts && tsx src/wolfram-solver/tests/gradeSolver.test.ts && tsx src/shared/tests/qaIntegration.test.ts && tsx src/frontend/components/schedule/tests/scheduleOptimizer.test.ts && tsx src/curricula/tests/criticalPathPlanner.test.ts && tsx src/curricula/tests/sigaDateSelection.test.ts"
+    "test": "tsx src/wolfram-solver/tests/subFormulaSolver.test.ts && tsx src/wolfram-solver/tests/gradeSolver.test.ts && tsx src/shared/tests/qaIntegration.test.ts && tsx src/frontend/components/schedule/tests/scheduleOptimizer.test.ts && tsx src/curricula/tests/criticalPathPlanner.test.ts && tsx src/curricula/tests/sigaDateSelection.test.ts && tsx src/shared/tests/academicOrganizer.test.ts && tsx src/shared/tests/courseIdentity.test.ts && tsx src/shared/tests/calendarInterval.test.ts && tsx src/shared/tests/academicIcs.test.ts"
   },
   "dependencies": {
     "@radix-ui/react-checkbox": "^1.1.2",
