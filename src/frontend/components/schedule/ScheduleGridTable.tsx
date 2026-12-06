@@ -18,6 +18,10 @@ export interface ScheduledCellEntry {
   manualBlocks?: number[];
 }
 
+export function overlapping(entries: ScheduledCellEntry[]) {
+  return entries.some((a, i) => entries.slice(i + 1).some(b => a.manualBlocks?.some(n => b.manualBlocks?.includes(n))));
+}
+
 export interface ScheduleGridTableProps {
   visibleDays: number[];
   activeComboPreviewRank?: number | null;
@@ -88,7 +92,7 @@ export function ScheduleGridTable({
                     const nonPreviewCount = entries.filter(
                       (e) => !e.isPreview
                     ).length;
-                    const isConflict = entries.length > 1;
+                    const isConflict = overlapping(entries);
 
                     return (
                       <td
@@ -108,7 +112,7 @@ export function ScheduleGridTable({
                                   ? isConflict
                                     ? "border-dashed border-2 border-destructive bg-destructive/20 animate-pulse"
                                     : "border-dashed border-2 border-[#D99B00] bg-[#D99B00]/15"
-                                  : nonPreviewCount > 1
+                                  : isConflict && nonPreviewCount > 1
                                   ? "border-destructive bg-destructive/15"
                                   : "bg-card"
                               }`}
@@ -117,7 +121,7 @@ export function ScheduleGridTable({
                                   ? {
                                       borderLeftWidth: "4px",
                                       borderLeftColor:
-                                        nonPreviewCount > 1
+                                        isConflict && nonPreviewCount > 1
                                           ? "#EF4444"
                                           : entry.color,
                                     }
@@ -135,7 +139,7 @@ export function ScheduleGridTable({
                                   {entry.isTeaching ? 'Ayudantía impartida' : entry.isManual ? 'Ayu • Manual' : <>{entry.tipo} • P{entry.paralelo}</>}
                                 </span>
                               </div>
-                              <div className="text-[10px] text-muted-foreground truncate mt-0.5">
+                              <div className="text-[10px] text-muted-foreground break-words mt-0.5">
                                 {entry.profesor || entry.nombre}
                               </div>
                               <div className="flex items-center justify-between gap-1 mt-0.5">
@@ -145,7 +149,7 @@ export function ScheduleGridTable({
                                     <span>{entry.sala}</span>
                                   </span>
                                 )}
-                                {entry.isPreview && isConflict && (
+                                {isConflict && (
                                   <span className="text-[9px] font-bold text-destructive uppercase">
                                     ¡Tope!
                                   </span>
