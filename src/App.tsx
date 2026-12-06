@@ -1,3 +1,4 @@
+import { watchGoogle } from '@/shared/lib/googleCalendar';
 import * as React from "react";
 import { Navbar } from "@/frontend/components/layout/Navbar";
 import { Footer } from "@/frontend/components/layout/Footer";
@@ -9,7 +10,14 @@ import { useAcademicStore } from "@/shared/store/useAcademicStore";
 import CalendarView from '@/frontend/components/calendar/CalendarView';
 
 export default function App() {
+  React.useEffect(watchGoogle, []);
   const [activeTab, setActiveTab] = React.useState<string>("curriculum");
+  const [defaultSlot,setDefaultSlot] = React.useState('');
+  React.useEffect(() => {
+    function open(event: Event) { setDefaultSlot((event as CustomEvent<string>).detail); setActiveTab('schedule'); }
+    window.addEventListener('meta55-select-elective',open);
+    return () => window.removeEventListener('meta55-select-elective',open);
+  }, []);
   const { setSelectedCourse } = useAcademicStore();
 
   const handleNavigateToSolver = (sigla: string) => {
@@ -32,7 +40,7 @@ export default function App() {
 
         {activeTab === "schedule" && (
           <div className="space-y-4 animate-in fade-in-50 duration-200">
-            <SemesterScheduleView />
+            <SemesterScheduleView defaultSlot={defaultSlot} />
           </div>
         )}
 
