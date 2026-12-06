@@ -25,6 +25,8 @@ export function validateOrganizer(value: unknown): value is AcademicOrganizerDat
   if (!object(value) || ![1, 2].includes(value.schemaVersion) || !isAcademicPeriod(value.activePeriod) || !object(value.activeEnrollments)) return false;
   for (const key of ['evaluationMetadata', 'manualEvents', 'tasks', 'resources', 'manualTutorials', 'teachingAssistantships', 'gradeHistory']) if (!Array.isArray(value[key])) return false;
   if (!Object.entries(value.activeEnrollments).every(([key, ref]) => enrollment(ref) && (ref.sigla === key || ref.courseId === key))) return false;
+  if (value.electives !== undefined && (!object(value.electives) || !Object.values(value.electives).every((b: any) => object(b) && text(b.sigla) && text(b.name)))) return false;
+  if (value.masterLines !== undefined && (!object(value.masterLines) || !Object.values(value.masterLines).every(text))) return false;
   if (!value.evaluationMetadata.every(metadata)) return false;
   if (!value.manualEvents.every((e: any) => enrollment(e) && text(e.title) && !!e.title.trim() && ['certamen', 'control', 'tarea', 'proyecto', 'presentacion', 'personalizado'].includes(e.type) && isCivilDate(e.date) && text(e.description))) return false;
   if (!value.tasks.every((t: any) => enrollment(t) && text(t.title) && !!t.title.trim() && text(t.description) && isCivilDate(t.dueDate) && typeof t.completed === 'boolean')) return false;
