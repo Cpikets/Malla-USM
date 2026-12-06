@@ -41,6 +41,7 @@ jobs:
 
       - name: Build
         env:
+          VITE_CALENDAR_API_BASE: ${{ vars.VITE_CALENDAR_API_BASE }}
           VITE_GOOGLE_CALENDAR_CLIENT_ID: ${{ vars.VITE_GOOGLE_CALENDAR_CLIENT_ID }}
         run: npm run build
 
