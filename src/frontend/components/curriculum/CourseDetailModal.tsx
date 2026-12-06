@@ -245,7 +245,7 @@ export function CourseDetailModal({
             </Badge>
           </DialogTitle>
           {binding && <p>{binding.sigla} · {binding.name}</p>}
-          {status !== "APPROVED" && electiveLabel(course.sigla,curriculum.codigo_plan) && <Button variant="outline" onClick={() => {onOpenChange(false); window.dispatchEvent(new CustomEvent("meta55-select-elective",{detail:course.sigla}));}}>{electiveLabel(course.sigla,curriculum.codigo_plan)}</Button>}
+          {status !== "APPROVED" && electiveLabel(course.sigla,curriculum.codigo_plan,course.nombre) && <Button variant="outline" onClick={() => {onOpenChange(false); window.dispatchEvent(new CustomEvent("meta55-select-elective",{detail:course.sigla}));}}>{electiveLabel(course.sigla,curriculum.codigo_plan,course.nombre)}</Button>}
 
           <DialogDescription className="flex items-center gap-3 pt-1 text-xs flex-wrap">
             <span className="font-semibold text-foreground">
