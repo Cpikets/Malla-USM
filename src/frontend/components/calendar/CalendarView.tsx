@@ -3,7 +3,7 @@ import { CalendarDays, ClipboardList, Trash2 } from 'lucide-react';
 import { Button } from '@/frontend/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/frontend/components/ui/card';
 import { Badge } from '@/frontend/components/ui/badge';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/frontend/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/frontend/components/ui/dialog';
 import { useAcademicStore } from '@/shared/store/useAcademicStore';
 import { buildCalendarMonth, getCalendarEvents, getUpcomingTasks } from '@/shared/lib/academicOrganizer';
 import { containsCivilDate, getRemainingCalendarInterval } from '@/shared/lib/calendarInterval';
@@ -11,6 +11,10 @@ import { useLocalToday } from '@/frontend/hooks/useLocalToday';
 import { serializeAcademicIcs } from '@/shared/lib/academicIcs';
 import { authorized, clientId, disconnectGoogle, connectGoogle, loadIdentity, status, subscribe, syncGoogle } from '@/shared/lib/googleCalendar';
 import type { CalendarAcademicEvent } from '@/shared/types/organizer';
+import {
+  calendarApiBase, calendarWebcalUrl, connectCalendarSubscription, disconnectCalendarSubscription,
+  getCalendarSubscriptionStatus, subscribeCalendarSubscription, syncCalendarSubscription,
+} from '@/shared/lib/calendarSubscription';
 
 const MONTHS = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
 const WEEKDAYS = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
@@ -27,7 +31,26 @@ export default function CalendarView() {
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<CalendarAcademicEvent | null>(null);
   const calendarStatus = useSyncExternalStore(subscribe, status);
-  useEffect(loadIdentity, []);
+  useEffect(() => { if (!calendarApiBase) loadIdentity(); }, []);
+  const subscription = useSyncExternalStore(subscribeCalendarSubscription, getCalendarSubscriptionStatus);
+  const [revokeOpen, setRevokeOpen] = useState(false);
+  const [copyMessage, setCopyMessage] = useState('');
+  const createSubscription = async () => {
+    setCopyMessage('');
+    const feedUrl = await connectCalendarSubscription();
+    if (feedUrl && navigator.userActivation?.isActive && /iPhone|iPad|Macintosh/i.test(navigator.userAgent)) {
+      window.location.assign(calendarWebcalUrl(feedUrl));
+    }
+  };
+  const copySubscription = async () => {
+    if (!subscription.feedUrl) return;
+    try {
+      await navigator.clipboard.writeText(subscription.feedUrl);
+      setCopyMessage('Enlace copiado. Pégalo en Agregar calendario de suscripción en tu iPhone.');
+    } catch {
+      setCopyMessage('El navegador no pudo copiar el enlace.');
+    }
+  };
   const exportAcademicEvents = () => {
     const blob = new Blob([serializeAcademicIcs(getCalendarEvents(state))], { type: 'text/calendar;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -41,7 +64,45 @@ export default function CalendarView() {
   for (const event of events) byDate.set(event.date, [...(byDate.get(event.date) || []), event]);
   return <section className="space-y-6" aria-labelledby="academic-calendar-title">
     <div className="flex flex-wrap items-center justify-between gap-3"><div><h1 id="academic-calendar-title" className="flex items-center gap-2 text-xl font-bold"><CalendarDays className="h-5 w-5 text-secondary" />Calendario académico {year}</h1><p className="mt-1 text-xs text-muted-foreground">Agrega eventos desde la ficha de cada ramo y fechas de evaluaciones desde Ramos en Curso.</p></div><div className="flex flex-wrap items-center gap-2"><Badge variant="secondary">Período {state.organizer.activePeriod}</Badge><Button type="button" variant="outline" size="sm" onClick={exportAcademicEvents}>Descargar eventos .ics</Button></div></div>
-    <p className="text-xs text-muted-foreground">La descarga incluye evaluaciones con fecha y eventos del período actual. Para actualización automática, usa la suscripción de arriba.</p>
+    {calendarApiBase ? (
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="flex items-center gap-2 text-base">
+            <CalendarDays className="h-4 w-4 text-[#D99B00]" />
+            Calendario del iPhone
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <p className="text-sm text-muted-foreground">
+            Suscríbete una vez en Calendario. Meta55 publica los cambios de fecha desde este navegador y el iPhone los consulta automáticamente.
+          </p>
+          <p className="text-xs text-muted-foreground">
+            El enlace permite ver los títulos, las siglas y las fechas de tus eventos. Puedes desactivarlo cuando quieras.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            {subscription.feedUrl ? (
+              <>
+                <Button asChild size="sm">
+                  <a href={calendarWebcalUrl(subscription.feedUrl)} referrerPolicy="no-referrer">Suscribirme en el iPhone</a>
+                </Button>
+                <Button size="sm" variant="outline" onClick={copySubscription}>Copiar enlace</Button>
+                <Button size="sm" variant="ghost" disabled={subscription.busy} onClick={() => syncCalendarSubscription(true)}>Sincronizar ahora</Button>
+                <Button size="sm" variant="ghost" disabled={subscription.busy} onClick={() => setRevokeOpen(true)}>Desactivar enlace</Button>
+              </>
+            ) : (
+              <Button size="sm" disabled={subscription.busy} onClick={createSubscription}>Suscribirme en el iPhone</Button>
+            )}
+          </div>
+          {(copyMessage || subscription.message) && (
+            <p className="rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground" role="status">
+              {copyMessage || subscription.message}
+            </p>
+          )}
+        </CardContent>
+      </Card>
+    ) : (
+      <>
+        <p className="text-xs text-muted-foreground">La suscripción sin cuenta aún no está habilitada en esta instalación.</p>
     <Card>
       <CardHeader className="pb-3">
         <CardTitle className="flex items-center gap-2 text-base">
@@ -64,6 +125,24 @@ export default function CalendarView() {
         {calendarStatus && <p className="rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground" role="status">{calendarStatus}</p>}
       </CardContent>
     </Card>
+      </>
+    )}
+    <Dialog open={revokeOpen} onOpenChange={setRevokeOpen}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Desactivar enlace de calendario</DialogTitle>
+          <DialogDescription>El iPhone dejará de recibir actualizaciones desde este enlace.</DialogDescription>
+        </DialogHeader>
+        <DialogFooter className="gap-2">
+          <Button type="button" variant="outline" onClick={() => setRevokeOpen(false)}>Cancelar</Button>
+          <Button type="button" variant="destructive" onClick={() => {
+            setCopyMessage('');
+            setRevokeOpen(false);
+            void disconnectCalendarSubscription();
+          }}>Desactivar enlace</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
     <p className="text-xs text-muted-foreground">Fechas de referencia operativas, no calendario oficial USM. {interval.months.length ? `${formatDate(interval.start)} al ${formatDate(interval.end)}.` : ''} Los registros anteriores siguen en sus fichas e historial.</p>
     {!interval.months.length && <div role="status" className="rounded-lg border p-6 text-sm">El semestre seleccionado terminó. No queda calendario de este período.</div>}
     <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{interval.months.map(({ month }) => <Card key={month}><CardHeader className="pb-3"><CardTitle className="text-sm">{MONTHS[month]}</CardTitle></CardHeader><CardContent>
