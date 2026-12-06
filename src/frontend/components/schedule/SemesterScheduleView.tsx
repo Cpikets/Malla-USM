@@ -61,6 +61,8 @@ import {
 } from "./scheduleOptimizer";
 import { ScheduleGridTable, ScheduledCellEntry } from "./ScheduleGridTable";
 import { ManualTutorialDialog } from './ManualTutorialDialog';
+import { ElectiveSelector, electiveKey, electiveLabel } from './ElectiveSelector';
+import { overlapping } from './ScheduleGridTable';
 import { TeachingAssistantships } from './TeachingAssistantships';
 import { getAcademicContextId, getManualTutorials } from '@/shared/lib/academicOrganizer';
 import { courseQuerySigla } from '@/shared/lib/courseIdentity';
@@ -84,7 +86,16 @@ const COURSE_PALETTE = [
   "#EA580C",
 ];
 
-export function SemesterScheduleView() {
+function describeRooms(matches: CourseParallel['horario'], blocks: number[]) {
+  const room = (s: string) => s && !/^(?:-|s\/i|por definir|sin sala)$/i.test(s.trim()) ? s : 'Sala no informada';
+  if (blocks.every(n => matches.some(b => b.bloque === n)) && matches.every(b => b.sala === matches[0].sala && b.tipo === matches[0].tipo && b.profesor === matches[0].profesor)) return room(matches[0].sala);
+  return matches.map(b => 'B' + b.bloque + ' · ' + b.tipo + ' · ' + room(b.sala) + (b.profesor ? ' · ' + b.profesor : '')).join(' / ');
+}
+
+export function SemesterScheduleView({defaultSlot = ""}: {defaultSlot?: string}) {
+  const [initialSlot,setInitialSlot] = React.useState(defaultSlot);
+  const openSelector = (slot: string) => {setInitialSlot(slot); document.getElementById("elective-selector")?.scrollIntoView();};
+  React.useEffect(() => {if (defaultSlot) document.getElementById("elective-selector")?.scrollIntoView();},[defaultSlot]);
   const {
     curriculum,
     inProgressCourses,
@@ -159,7 +170,7 @@ export function SemesterScheduleView() {
 
   // Sync default sede/jornada when curriculum changes
   React.useEffect(() => {
-    if (curriculum.sede) setSelectedSede(curriculum.sede);
+    if (curriculum.sede) setSelectedSede(curriculum.sede.replace(/^Campus Santiago (Vitacura|San Joaquín)$/, "Santiago $1"));
     if (curriculum.jornada) setSelectedJornada(curriculum.jornada);
   }, [curriculum.sede, curriculum.jornada]);
 
@@ -167,6 +178,7 @@ export function SemesterScheduleView() {
   React.useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setPeriodCatalog([]);
     getSchedulePeriods(selectedSede, selectedJornada)
       .then(async (pList) => {
         if (cancelled) return;
@@ -225,7 +237,7 @@ export function SemesterScheduleView() {
         const nextMap: Record<string, CourseParallel[]> = {};
         await Promise.all(
           enrolledSiglas.map(async (sigla) => {
-            const querySigla = courseQuerySigla(sigla, inProgressCourses, externalCourses);
+            const querySigla = organizer.electives?.[electiveKey(scheduleContextId,selectedPeriod,sigla)]?.sigla || courseQuerySigla(sigla, inProgressCourses, externalCourses);
             if (!querySigla) { nextMap[sigla] = []; return; }
             const list = await getCourseParallels(
               querySigla,
@@ -269,7 +281,7 @@ export function SemesterScheduleView() {
     return () => {
       cancelled = true;
     };
-  }, [enrolledSiglas, selectedSede, selectedJornada, selectedPeriod]);
+  }, [enrolledSiglas, selectedSede, selectedJornada, selectedPeriod, organizer.electives, scheduleContextId]);
 
   // Global search across both active Malla and full SIGA Period Catalog (including professor names!)
   const searchResults = React.useMemo(() => {
@@ -343,15 +355,7 @@ export function SemesterScheduleView() {
   }, [globalSearch, periodCatalog, curriculum.ramos]);
 
   // Build grid cells (including live hover preview) & calculate block stats
-  const {
-    gridMap,
-    conflicts,
-    hasSaturday,
-    hasSunday,
-    totalIndividualBlocks,
-    activeDaysCount,
-    assignedCoursesCount,
-  } = React.useMemo(() => {
+  const buildGrid = React.useCallback((preview: boolean) => {
     const map: Record<string, ScheduledCellEntry[]> = {};
     let saturdayUsed = false;
     let sundayUsed = false;
@@ -359,7 +363,7 @@ export function SemesterScheduleView() {
     const activeDaysSet = new Set<number>();
     let assignedCount = 0;
 
-    const previewParallels = activeComboPreview?.parallels;
+    const previewParallels = preview ? activeComboPreview?.parallels : undefined;
 
     enrolledSiglas.forEach((sigla, idx) => {
       const config = inProgressCourses[sigla];
@@ -380,7 +384,7 @@ export function SemesterScheduleView() {
         (courseObj && curriculum.areas[courseObj.area]?.color) ||
         COURSE_PALETTE[idx % COURSE_PALETTE.length];
       const courseName =
-        courseObj?.nombre || config?.customName || chosenPar.nombre || sigla;
+        config?.customName || courseObj?.nombre || chosenPar.nombre || sigla;
 
       for (const b of chosenPar.horario) {
         uniqueDayBlockSet.add(`${b.dia}-${b.bloque}`);
@@ -392,22 +396,25 @@ export function SemesterScheduleView() {
       );
 
       for (const pairObj of USM_BLOCK_PAIRS) {
-        for (let dia = 0; dia < 6; dia++) {
-          const matchingBlock = chosenPar.horario.find(
+        for (let dia = 0; dia < 7; dia++) {
+          const matches = chosenPar.horario.filter(
             (b) => b.dia === dia && pairObj.blocks.includes(b.bloque)
           );
-          if (matchingBlock) {
+          if (matches.length) {
+            const matchingBlock = matches[0];
+            if (dia === 6) sundayUsed = true;
             if (dia === 5) saturdayUsed = true;
             const cellKey = `${dia}-${pairObj.pair}`;
             if (!map[cellKey]) map[cellKey] = [];
             if (!map[cellKey].some((e) => (e.courseKey || e.sigla) === sigla && !e.isPreview)) {
               map[cellKey].push({
                 courseKey: sigla,
-                sigla: config.sigla,
+                sigla: organizer.electives?.[electiveKey(scheduleContextId, selectedPeriod,sigla)]?.sigla || config.sigla,
                 nombre: courseName,
                 paralelo: parId,
                 tipo: matchingBlock.tipo,
-                sala: matchingBlock.sala,
+                manualBlocks: matches.map(b => b.bloque),
+                sala: describeRooms(matches, pairObj.blocks),
                 profesor:
                   chosenPar.profesor?.join(", ") || matchingBlock.profesor,
                 color: isDiffFromCurrent ? "#D99B00" : areaColor,
@@ -420,7 +427,7 @@ export function SemesterScheduleView() {
     });
 
     // Inject hoveredPreview blocks if the user is hovering a parallel
-    if (hoveredPreview && hoveredPreview.parallel.horario) {
+    if (preview && hoveredPreview && hoveredPreview.parallel.horario) {
       const { sigla, parallel } = hoveredPreview;
       const currentSelected = inProgressCourses[sigla]?.selectedParallel;
       if (currentSelected !== parallel.paralelo) {
@@ -433,10 +440,12 @@ export function SemesterScheduleView() {
 
         for (const pairObj of USM_BLOCK_PAIRS) {
           for (let dia = 0; dia < 7; dia++) {
-            const matchingBlock = parallel.horario.find(
+            const matches = parallel.horario.filter(
               (b) => b.dia === dia && pairObj.blocks.includes(b.bloque)
             );
-            if (matchingBlock) {
+            if (matches.length) {
+            const matchingBlock = matches[0];
+            if (dia === 6) sundayUsed = true;
               if (dia === 5) saturdayUsed = true;
               if (dia === 6) sundayUsed = true;
               const cellKey = `${dia}-${pairObj.pair}`;
@@ -447,7 +456,8 @@ export function SemesterScheduleView() {
                 nombre: courseName,
                 paralelo: parallel.paralelo,
                 tipo: matchingBlock.tipo,
-                sala: matchingBlock.sala,
+                manualBlocks: matches.map(b => b.bloque),
+                sala: describeRooms(matches, pairObj.blocks),
                 profesor:
                   parallel.profesor?.join(", ") || matchingBlock.profesor,
                 color: "#D99B00",
@@ -521,7 +531,7 @@ export function SemesterScheduleView() {
     // Conflict list for enrolled courses (stable, prevents layout shift during hover preview)
     for (const [key, entries] of Object.entries(map)) {
       const targetEntries = entries.filter((e) => !e.isPreview);
-      if (targetEntries.length > 1) {
+      if (overlapping(targetEntries)) {
         const [diaStr, ...pairParts] = key.split("-");
         conflictList.push({
           dia: Number(diaStr),
@@ -552,6 +562,16 @@ export function SemesterScheduleView() {
     scheduleContextId,
   ]);
 
+  const {
+    gridMap,
+    conflicts,
+    hasSaturday,
+    hasSunday,
+    totalIndividualBlocks,
+    activeDaysCount,
+    assignedCoursesCount,
+  } = React.useMemo(() => buildGrid(true), [buildGrid]);
+  const confirmed = React.useMemo(() => buildGrid(false), [buildGrid]);
   // Reset optimization preview when enrolled courses change
   React.useEffect(() => {
     setPreviewCombo(null);
@@ -664,104 +684,20 @@ export function SemesterScheduleView() {
     });
   };
 
-  const handleExportIcs = () => {
-    const escapeIcsText = (str: string) =>
-      (str || "")
-        .replace(/\\/g, "\\\\")
-        .replace(/;/g, "\\;")
-        .replace(/,/g, "\\,")
-        .replace(/\r?\n/g, "\\n");
-
-    const lines: string[] = [
-      "BEGIN:VCALENDAR",
-      "VERSION:2.0",
-      "PRODID:-//Malla USM//Horario Semestral SIGA//ES",
-      "CALSCALE:GREGORIAN",
-      "BEGIN:VTIMEZONE",
-      "TZID:America/Santiago",
-      "X-LIC-LOCATION:America/Santiago",
-      "BEGIN:STANDARD",
-      "TZOFFSETFROM:-0300",
-      "TZOFFSETTO:-0400",
-      "TZNAME:CLT",
-      "DTSTART:19700405T000000",
-      "RRULE:FREQ=YEARLY;BYMONTH=4;BYDAY=1SU",
-      "END:STANDARD",
-      "BEGIN:DAYLIGHT",
-      "TZOFFSETFROM:-0400",
-      "TZOFFSETTO:-0300",
-      "TZNAME:CLST",
-      "DTSTART:19700906T000000",
-      "RRULE:FREQ=YEARLY;BYMONTH=9;BYDAY=1SU",
-      "END:DAYLIGHT",
-      "END:VTIMEZONE",
-    ];
-
-    // Base Monday of current week
-    const now = new Date();
-    const dtStampUtc = now.toISOString().replace(/[-:]/g, "").split(".")[0] + "Z";
-    const dayOfWeek = now.getDay(); // 0=Sun..6=Sat
-    const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
-    const baseMonday = new Date(
-      now.getFullYear(),
-      now.getMonth(),
-      now.getDate() + diffToMonday
-    );
-
-    const pad = (n: number) => String(n).padStart(2, "0");
-    const fmtDate = (d: Date, hhmm: string) => {
-      const [hh, mm] = hhmm.split(":");
-      return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(
-        d.getDate()
-      )}T${hh}${mm}00`;
-    };
-
-    for (const pairObj of USM_BLOCK_PAIRS) {
-      const [startStr, endStr] = pairObj.time.split(" - ").map((s) => s.trim());
-      for (const dia of visibleDays) {
-        const entries = (gridMap[`${dia}-${pairObj.pair}`] || []).filter(
-          (e) => !e.isPreview
-        );
-        for (const entry of entries) {
-          const eventDate = new Date(baseMonday);
-          eventDate.setDate(baseMonday.getDate() + dia);
-          const manualStart = entry.isManual && entry.manualBlocks?.length ? Math.min(...entry.manualBlocks) : null;
-          const manualEnd = entry.isManual && entry.manualBlocks?.length ? Math.max(...entry.manualBlocks) : null;
-          const offsetTime = (time: string, minutes: number) => { const [h, m] = time.split(':').map(Number); const total = h * 60 + m + minutes; return `${pad(Math.floor(total / 60))}:${pad(total % 60)}`; };
-          const dtStart = fmtDate(eventDate, manualStart === pairObj.blocks[1] ? offsetTime(startStr, 35) : startStr);
-          const dtEnd = fmtDate(eventDate, manualEnd === pairObj.blocks[0] ? offsetTime(startStr, 35) : endStr);
-          lines.push("BEGIN:VEVENT");
-          lines.push(
-            `UID:${encodeURIComponent(entry.courseKey || entry.sigla)}-${entry.paralelo}-${dia}-${pairObj.pair}@malla-usm`
-          );
-          lines.push(`DTSTAMP:${dtStampUtc}`);
-          lines.push(`DTSTART;TZID=America/Santiago:${dtStart}`);
-          lines.push(`DTEND;TZID=America/Santiago:${dtEnd}`);
-          lines.push("RRULE:FREQ=WEEKLY;COUNT=17");
-          lines.push(
-            `SUMMARY:${escapeIcsText(entry.isTeaching ? `${entry.sigla} (Ayudantía impartida)` : entry.isManual ? `${entry.sigla} (Ayu manual)` : `${entry.sigla} (${entry.tipo}) - Par. ${entry.paralelo}`)}`
-          );
-          lines.push(
-            `DESCRIPTION:${escapeIcsText(entry.isTeaching ? `${entry.nombre}\nAyudantía impartida` : entry.isManual ? `${entry.nombre}\nAyudantía manual` : `${entry.nombre}\nProfesor: ${entry.profesor || "Por definir"}`)}`
-          );
-          if (entry.sala) {
-            lines.push(`LOCATION:${escapeIcsText(`Sala ${entry.sala} (${selectedSede})`)}`);
-          }
-          lines.push("END:VEVENT");
-        }
-      }
-    }
-
-    lines.push("END:VCALENDAR");
-    const blob = new Blob([lines.join("\r\n")], {
-      type: "text/calendar;charset=utf-8",
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `horario-usm-${selectedPeriod || "semestre"}.ics`;
-    a.click();
-    URL.revokeObjectURL(url);
+  const exportRef = React.useRef<HTMLDivElement>(null);
+  const [exporting, setExporting] = React.useState(false);
+  const handleExportPng = async () => {
+    if (!exportRef.current) return;
+    setExporting(true);
+    try {
+      const { default: capture } = await import('html2canvas');
+      const canvas = await capture(exportRef.current, {scale: 2, windowWidth: 1600, logging: false});
+      const link = document.createElement('a');
+      link.download = 'horario-usm-' + selectedPeriod + '.png';
+      link.href = canvas.toDataURL('image/png');
+      link.click();
+    } catch { window.alert('No se pudo generar la imagen del horario.'); }
+    finally { setExporting(false); }
   };
 
   const conflictPopoverContent = (
@@ -954,21 +890,23 @@ export function SemesterScheduleView() {
                     <span>Auto-asignar 1-Clic</span>
                   </Button>
 
-                  {(assignedCoursesCount > 0 || organizer.teachingAssistantships.some(activity => activity.period === selectedPeriod && activity.contextId === scheduleContextId) || manualTutorials.length > 0) && (
+                </>
+              )}
+                  {(confirmed.assignedCoursesCount > 0 || organizer.teachingAssistantships.some(activity => activity.period === selectedPeriod && activity.contextId === scheduleContextId) || manualTutorials.length > 0) && (
                     <Button
                       type="button"
                       variant="outline"
                       size="sm"
-                      onClick={handleExportIcs}
+                      disabled={exporting || loading}
+                      onClick={handleExportPng}
                       className="h-8 gap-1.5 text-xs"
-                      title="Exportar horario semanal a Google Calendar / Apple Calendar / Outlook (.ics)"
+                      title="Descargar horario confirmado como imagen PNG"
                     >
                       <Download className="h-3.5 w-3.5 text-[#D99B00]" />
-                      <span>Exportar .ics</span>
+                      <span>Descargar PNG</span>
                     </Button>
                   )}
-                </>
-              )}
+
             </div>
           </div>
         </CardHeader>
@@ -1524,6 +1462,7 @@ export function SemesterScheduleView() {
                         <CardTitle className="text-xs sm:text-sm font-bold mt-1">
                           {displayName}
                         </CardTitle>
+                        {electiveLabel(sigla,curriculum.codigo_plan) && <Button size="sm" variant="outline" onClick={()=>openSelector(sigla)}>{electiveLabel(sigla,curriculum.codigo_plan)}</Button>}
                       </div>
 
                       <Button
@@ -1677,6 +1616,14 @@ export function SemesterScheduleView() {
         />
       </div>
 
+      <div aria-hidden="true" style={{position:'absolute', left:-20000, top:0, width:1500, pointerEvents:'none'}}>
+        <div ref={exportRef} className="bg-background p-6"><h2>Horario · {selectedSede} · {selectedJornada} · {selectedPeriod}</h2>
+        <ScheduleGridTable visibleDays={Array.from({length: confirmed.hasSunday ? 7 : confirmed.hasSaturday ? 6 : 5}, (_, i) => i)} gridMap={confirmed.gridMap}/></div>
+      </div>
+      <ElectiveSelector initialSlot={initialSlot} key={scheduleContextId + selectedPeriod + initialSlot} catalog={loading ? [] : periodCatalog} context={scheduleContextId} period={selectedPeriod} occupied={(slot,day,block) => {
+        const pair = USM_BLOCK_PAIRS.find(p => p.blocks.includes(block));
+        return (confirmed.gridMap[day + '-' + pair?.pair] || []).some(e => e.courseKey !== slot && e.manualBlocks?.includes(block));
+      }}/>
       <TeachingAssistantships period={selectedPeriod} contextId={scheduleContextId} />
       {/* Shared Enrollment Modal filtered by Malla states */}
       <EnrollCourseModal

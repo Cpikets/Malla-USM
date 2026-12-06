@@ -126,3 +126,15 @@ assert.equal(getCalendarEvents(state()).length, 0);
 state().resetAll();
 console.log('✓ Respaldo nuevo/antiguo, migración idempotente, recarga, rechazo atómico y archivado al desinscribir.');
 console.log('Todas las pruebas del organizador académico pasan.');
+
+const activityCourse = state().curriculum.ramos[0];
+const activityContext = getCourseContext(state(), activityCourse.sigla);
+const activityInput = {...activityContext, period:state().organizer.activePeriod, slots:[{day:0,blocks:[1]}]};
+assert.equal(state().addTeachingAssistantship(activityInput),true);
+const activity = state().organizer.teachingAssistantships.slice(-1)[0];
+assert.equal(state().changeTeachingSlots(activity.id, 'otro', activity.period, null),false);
+assert.equal(state().changeTeachingSlots(activity.id, activity.contextId, activity.period, []),false);
+assert.equal(state().changeTeachingSlots(activity.id, activity.contextId, activity.period, [{day:6,blocks:[2,1]},{day:6,blocks:[3]}]),true);
+assert.deepEqual(state().organizer.teachingAssistantships.find(a=>a.id===activity.id)?.slots,[{day:6,blocks:[1,2,3]}]);
+assert.equal(state().changeTeachingSlots(activity.id, activity.contextId, activity.period,null),true);
+assert(!state().organizer.teachingAssistantships.some(a=>a.id===activity.id));

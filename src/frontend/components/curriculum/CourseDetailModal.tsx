@@ -1,3 +1,5 @@
+import { getAcademicContextId } from '@/shared/lib/academicOrganizer';
+import { electiveKey, electiveLabel } from '../schedule/ElectiveSelector';
 import * as React from "react";
 import CourseOrganizerPanel from '@/frontend/components/academic-organizer/CourseOrganizerPanel';
 import {
@@ -64,7 +66,7 @@ export function CourseDetailModal({
   onNavigateToSolver,
 }: CourseDetailModalProps) {
   const {
-    curriculum,
+    curriculum, organizer, activePlanId,
     approvedCourses,
     inProgressCourses,
     toggleCourseApproval,
@@ -74,6 +76,9 @@ export function CourseDetailModal({
     setSelectedParallel,
   } = useAcademicStore();
 
+  const campus = curriculum.sede?.replace(/^Campus Santiago (Vitacura|San Joaquín)$/, 'Santiago $1');
+  const context = getAcademicContextId({activePlanId,curriculum},campus);
+  const binding = course && organizer.electives?.[electiveKey(context,organizer.activePeriod,course.sigla)];
   const [inputGrade, setInputGrade] = React.useState<string>("");
   const [parallels, setParallels] = React.useState<CourseParallel[]>([]);
   const [pdfUrl, setPdfUrl] = React.useState<string | null>(null);
@@ -103,11 +108,12 @@ export function CourseDetailModal({
       try {
         const [fetchedParallels, fetchedPdf] = await Promise.all([
           getCourseParallels(
-            targetCourse.sigla,
-            curriculum.sede,
-            curriculum.jornada
+            binding?.sigla || targetCourse.sigla,
+            campus,
+            curriculum.jornada,
+            binding ? organizer.activePeriod : undefined
           ),
-          getSyllabusPdfUrl(targetCourse.sigla, curriculum.sede),
+          getSyllabusPdfUrl(binding?.sigla || targetCourse.sigla, campus),
         ]);
 
         if (cancelled) return;
@@ -148,7 +154,7 @@ export function CourseDetailModal({
     return () => {
       cancelled = true;
     };
-  }, [open, course, curriculum.sede, curriculum.jornada]);
+  }, [open, course, campus, curriculum.jornada, binding, organizer.activePeriod]);
 
   if (!course) return null;
 
@@ -238,6 +244,8 @@ export function CourseDetailModal({
               {course.sigla}
             </Badge>
           </DialogTitle>
+          {binding && <p>{binding.sigla} · {binding.name}</p>}
+          {status !== "APPROVED" && electiveLabel(course.sigla,curriculum.codigo_plan) && <Button variant="outline" onClick={() => {onOpenChange(false); window.dispatchEvent(new CustomEvent("meta55-select-elective",{detail:course.sigla}));}}>{electiveLabel(course.sigla,curriculum.codigo_plan)}</Button>}
 
           <DialogDescription className="flex items-center gap-3 pt-1 text-xs flex-wrap">
             <span className="font-semibold text-foreground">

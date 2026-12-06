@@ -33,7 +33,7 @@ import { solveSubFormulaCourse } from '@/wolfram-solver/engine/subFormulaSolver'
 import { sigaService, getCurrentAcademicSemester } from '@/curricula/services/sigaService';
 import { curriculumService } from '@/curricula/services/curriculumService';
 import type { AcademicOrganizerData, AcademicTask, CourseResource, ManualAcademicEvent, TeachingAssistantship } from '@/shared/types/organizer';
-import { canonicalEvaluation, createEmptyOrganizer, getAcademicContextId, getCanonicalEvaluations, getCourseContext, isAcademicPeriod, isCivilDate, newOrganizerId, reconcileOrganizer, safeWebUrl, validTutorialSlots } from '@/shared/lib/academicOrganizer';
+import { canonicalEvaluation, createEmptyOrganizer, getCalendarEvents, getAcademicContextId, getCanonicalEvaluations, getCourseContext, isAcademicPeriod, isCivilDate, newOrganizerId, reconcileOrganizer, safeWebUrl, validTutorialSlots } from '@/shared/lib/academicOrganizer';
 import { validateAcademicBackup, migrateOrganizer } from '@/shared/lib/organizerBackup';
 import { externalFingerprint, normalizeCourseKey, validCredits, recordCourseId } from '@/shared/lib/courseIdentity';
 import { migrateAcademicIdentity } from '@/shared/lib/academicIdentityMigration';
@@ -57,6 +57,7 @@ export interface AcademicStoreState {
   addCourseResource: (input: Omit<CourseResource, 'id'>) => boolean;
   setEvaluationMetadata: (sigla: string, blockId: string, evaluationId: string, date: string | null, description: string) => boolean;
   addManualTutorial: (input: { sigla: string; period: string; contextId?: string; day: number; blocks: number[] }) => boolean;
+  changeTeachingSlots: (id: string, context: string, period: string, slots: TeachingAssistantship['slots'] | null) => boolean;
   addTeachingAssistantship: (input: Omit<TeachingAssistantship, 'id'>) => boolean;
   // Curriculum configuration
   curriculum: CurriculumPlan;
@@ -148,6 +149,10 @@ export const useAcademicStore = create<AcademicStoreState>()(
         ...patch,
         organizer: reconcileOrganizer(before, { ...before, ...patch }),
       }));
+      function notifyRemoval(id: string) {
+        const event = getCalendarEvents(get()).find(e => e.id === id);
+        if (event && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') window.dispatchEvent(new CustomEvent('meta55-remove-calendar-event',{detail:event}));
+      }
       const archiveReplacedConfiguration = (sigla: string, preserveMetadata = false) => {
         const { organizer, inProgressCourses } = get();
         const ref = organizer.activeEnrollments[sigla];
@@ -193,6 +198,7 @@ export const useAcademicStore = create<AcademicStoreState>()(
         return true;
       },
       deleteCalendarEvent: (id) => {
+        notifyRemoval(id);
         const organizer = get().organizer;
         set({ organizer: { ...organizer, manualEvents: organizer.manualEvents.filter(e => e.id !== id), evaluationMetadata: organizer.evaluationMetadata.map(m => m.id === id ? { ...m, date: null } : m) } });
       },
@@ -220,6 +226,7 @@ export const useAcademicStore = create<AcademicStoreState>()(
         const ev = canonicalEvaluation(config, blockId, evaluationId);
         if (!ev) return false;
         const previous = state.organizer.evaluationMetadata.find(m => m.enrollmentId === ref.id && m.blockId === ev.blockId && m.evaluationId === ev.evaluationId);
+        if (date === null && previous) notifyRemoval(previous.id);
         const metadata = { id: previous?.id || newOrganizerId(), enrollmentId: ref.id, blockId: ev.blockId, evaluationId: ev.evaluationId, date, description };
         set({ organizer: { ...state.organizer, evaluationMetadata: [...state.organizer.evaluationMetadata.filter(m => m.id !== metadata.id), metadata] } });
         return true;
@@ -235,6 +242,22 @@ export const useAcademicStore = create<AcademicStoreState>()(
         const newBlocks = blocks.filter(b => !duplicates.some(t => t.blocks.includes(b)));
         if (!newBlocks.length) return false;
         set({ organizer: { ...state.organizer, manualTutorials: [...state.organizer.manualTutorials, { ...ref, id: newOrganizerId(), enrollmentId: ref.id, contextId, day: input.day, blocks: newBlocks }] } });
+        return true;
+      },
+      changeTeachingSlots: (id, context, period, slots) => {
+        const { organizer } = get();
+        const activity = organizer.teachingAssistantships.find(a => a.id === id && a.contextId === context && a.period === period);
+        if (!activity || (slots && (!slots.length || slots.some(s => !validTutorialSlots(s.day, s.blocks))))) return false;
+        const normalize = (input: TeachingAssistantship['slots']) => [...new Set(input.map(s => s.day))].sort((a,b) => a-b).map(day => ({
+          day, blocks: [...new Set(input.filter(s => s.day === day).flatMap(s => s.blocks))].sort((a,b) => a-b)
+        }));
+        if (slots) {
+          slots = normalize(slots);
+          if (organizer.teachingAssistantships.some(a => a !== activity && a.period === period && a.contextId === context && recordCourseId(a) === recordCourseId(activity) && JSON.stringify(normalize(a.slots)) === JSON.stringify(slots))) return false;
+        }
+        const teachingAssistantships = organizer.teachingAssistantships.flatMap(a =>
+          a !== activity ? [a] : slots ? [{ ...a, slots }] : []);
+        set({ organizer: { ...organizer, teachingAssistantships } });
         return true;
       },
       addTeachingAssistantship: (input) => {

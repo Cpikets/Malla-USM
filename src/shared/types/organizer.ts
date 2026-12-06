@@ -68,6 +68,8 @@ export interface GradeHistoryEntry extends EnrollmentRef {
 }
 
 export interface AcademicOrganizerData {
+  electives?: Record<string, {sigla: string; name: string}>;
+  masterLines?: Record<string, string>;
   schemaVersion: 2;
   activePeriod: string;
   activeEnrollments: Record<string, EnrollmentRef>;

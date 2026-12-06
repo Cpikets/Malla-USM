@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { CalendarDays, ClipboardList, Trash2 } from 'lucide-react';
 import { Button } from '@/frontend/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/frontend/components/ui/card';
@@ -9,7 +9,7 @@ import { buildCalendarMonth, getCalendarEvents, getUpcomingTasks } from '@/share
 import { containsCivilDate, getRemainingCalendarInterval } from '@/shared/lib/calendarInterval';
 import { useLocalToday } from '@/frontend/hooks/useLocalToday';
 import { serializeAcademicIcs } from '@/shared/lib/academicIcs';
-import { connectCalendarSubscription, getCalendarSubscription, syncCalendarSubscription } from '@/shared/lib/calendarSubscription';
+import { authorized, clientId, disconnectGoogle, connectGoogle, loadIdentity, status, subscribe, syncGoogle } from '@/shared/lib/googleCalendar';
 import type { CalendarAcademicEvent } from '@/shared/types/organizer';
 
 const MONTHS = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
@@ -26,18 +26,8 @@ export default function CalendarView() {
   const tasks = getUpcomingTasks(state, today).filter(t => containsCivilDate(interval, t.dueDate));
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<CalendarAcademicEvent | null>(null);
-  const [subscription, setSubscription] = useState(getCalendarSubscription);
-  const [subscriptionMessage, setSubscriptionMessage] = useState('');
-  const [syncing, setSyncing] = useState(false);
-  useEffect(() => {
-    if (!subscription.token) return;
-    const timer = window.setTimeout(() => { setSyncing(true); syncCalendarSubscription(publishedEvents).then(() => setSubscriptionMessage('Calendario actualizado en el servidor.')).catch(() => setSubscriptionMessage('Cambio guardado localmente; se reintentará cuando el servidor esté disponible.')).finally(() => setSyncing(false)); }, 250);
-    return () => window.clearTimeout(timer);
-  }, [subscription.token, JSON.stringify(publishedEvents)]);
-  const connect = async () => {
-    try { const feedUrl = await connectCalendarSubscription(); const next = getCalendarSubscription(); setSubscription(next); await syncCalendarSubscription(publishedEvents); setSubscriptionMessage(`Suscripción creada. Añádela una sola vez al iPhone: ${feedUrl}`); }
-    catch { setSubscriptionMessage('No se pudo conectar. Levanta el servidor de calendario y vuelve a intentar.'); }
-  };
+  const calendarStatus = useSyncExternalStore(subscribe, status);
+  useEffect(loadIdentity, []);
   const exportAcademicEvents = () => {
     const blob = new Blob([serializeAcademicIcs(getCalendarEvents(state))], { type: 'text/calendar;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -52,7 +42,7 @@ export default function CalendarView() {
   return <section className="space-y-6" aria-labelledby="academic-calendar-title">
     <div className="flex flex-wrap items-center justify-between gap-3"><div><h1 id="academic-calendar-title" className="flex items-center gap-2 text-xl font-bold"><CalendarDays className="h-5 w-5 text-secondary" />Calendario académico {year}</h1><p className="mt-1 text-xs text-muted-foreground">Agrega eventos desde la ficha de cada ramo y fechas de evaluaciones desde Ramos en Curso.</p></div><div className="flex flex-wrap items-center gap-2"><Badge variant="secondary">Período {state.organizer.activePeriod}</Badge><Button type="button" variant="outline" size="sm" onClick={exportAcademicEvents}>Descargar eventos .ics</Button></div></div>
     <p className="text-xs text-muted-foreground">La descarga incluye evaluaciones con fecha y eventos del período actual. Para actualización automática, usa la suscripción de arriba.</p>
-    <Card><CardContent className="space-y-2 p-4"><div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-sm font-semibold">Actualización automática del iPhone</p><p className="text-xs text-muted-foreground">Conecta una vez una suscripción de solo lectura; los cambios posteriores se publican automáticamente.</p></div><Button type="button" size="sm" onClick={connect} disabled={syncing}>{subscription.feedUrl ? 'Actualizar conexión' : 'Conectar calendario'}</Button></div>{subscription.feedUrl && <p className="break-all text-xs text-muted-foreground">URL suscrita: {subscription.feedUrl}</p>}{subscriptionMessage && <p className="text-xs" role="status">{subscriptionMessage}</p>}</CardContent></Card>
+    <Card><CardContent className="space-y-2 p-4"><h3>Google Calendar</h3><p className="text-xs">{clientId ? 'Activa el calendario Meta55 — Universidad en tu cuenta de Google del iPhone.' : 'Falta configurar VITE_GOOGLE_CALENDAR_CLIENT_ID.'}</p><Button disabled={!clientId} onClick={() => authorized() ? syncGoogle() : connectGoogle()}>{authorized() ? 'Sincronizar ahora' : 'Conectar con Google Calendar'}</Button>{authorized() && <Button variant="outline" onClick={disconnectGoogle}>Desconectar</Button>}<p role="status">{calendarStatus}</p></CardContent></Card>
     <p className="text-xs text-muted-foreground">Fechas de referencia operativas, no calendario oficial USM. {interval.months.length ? `${formatDate(interval.start)} al ${formatDate(interval.end)}.` : ''} Los registros anteriores siguen en sus fichas e historial.</p>
     {!interval.months.length && <div role="status" className="rounded-lg border p-6 text-sm">El semestre seleccionado terminó. No queda calendario de este período.</div>}
     <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{interval.months.map(({ month }) => <Card key={month}><CardHeader className="pb-3"><CardTitle className="text-sm">{MONTHS[month]}</CardTitle></CardHeader><CardContent>
