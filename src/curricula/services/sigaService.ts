@@ -340,10 +340,10 @@ class SigaService {
     const data = await this.getHorariosDataset();
     if (!data) return { periodo: periodo || '', courses: [] };
 
-    const sedeData = data[sede] || Object.values(data)[0];
+    const sedeData = data[sede];
     if (!sedeData) return { periodo: periodo || '', courses: [] };
 
-    const jornadaData = sedeData[jornada] || Object.values(sedeData)[0];
+    const jornadaData = sedeData[jornada];
     if (!jornadaData) return { periodo: periodo || '', courses: [] };
 
     const periods = Object.keys(jornadaData)
@@ -360,7 +360,7 @@ class SigaService {
     const activePeriod =
       periodo && jornadaData[periodo] && Object.keys(jornadaData[periodo]).length > 0
         ? periodo
-        : defaultPeriod;
+        : periodo || defaultPeriod;
 
     if (!activePeriod || !jornadaData[activePeriod]) {
       return { periodo: activePeriod, courses: [] };
@@ -398,10 +398,10 @@ class SigaService {
     const data = await this.getHorariosDataset();
     if (!data) return { periodo: periodo || '', parallels: [] };
 
-    const sedeData = data[sede] || Object.values(data)[0];
+    const sedeData = data[sede];
     if (!sedeData) return { periodo: periodo || '', parallels: [] };
 
-    const jornadaData = sedeData[jornada] || Object.values(sedeData)[0];
+    const jornadaData = sedeData[jornada];
     if (!jornadaData) return { periodo: periodo || '', parallels: [] };
 
     const targetKey = normalizeSiglaKey(sigla);
@@ -410,8 +410,8 @@ class SigaService {
       .sort()
       .reverse();
 
-    if (periodo && jornadaData[periodo]) {
-      const courseMap = jornadaData[periodo][targetKey];
+    if (periodo) {
+      const courseMap = jornadaData[periodo]?.[targetKey];
       return {
         periodo,
         parallels: courseMap ? Object.values(courseMap) : [],
