@@ -1462,7 +1462,7 @@ export function SemesterScheduleView({defaultSlot = ""}: {defaultSlot?: string})
                         <CardTitle className="text-xs sm:text-sm font-bold mt-1">
                           {displayName}
                         </CardTitle>
-                        {electiveLabel(sigla,curriculum.codigo_plan) && <Button size="sm" variant="outline" onClick={()=>openSelector(sigla)}>{electiveLabel(sigla,curriculum.codigo_plan)}</Button>}
+                        {electiveLabel(sigla,curriculum.codigo_plan,courseObj?.nombre) && <Button size="sm" variant="outline" onClick={()=>openSelector(sigla)}>{electiveLabel(sigla,curriculum.codigo_plan,courseObj?.nombre)}</Button>}
                       </div>
 
                       <Button

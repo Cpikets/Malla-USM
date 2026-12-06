@@ -7,6 +7,9 @@ import {
 import { evaluateScheduleCombination } from "./scheduleOptimizer";
 import { getMissingPrerequisites } from "@/curricula/prerequisites/graphUnlock";
 import type { Course, CourseParallel } from "@/shared/types/academic";
+import { Card, CardContent, CardHeader, CardTitle } from "@/frontend/components/ui/card";
+import { Input } from "@/frontend/components/ui/input";
+import { GraduationCap } from "lucide-react";
 import { Button } from "@/frontend/components/ui/button";
 
 export const masterLines: Record<string, string[]> = {
@@ -31,10 +34,12 @@ export const masterLines: Record<string, string[]> = {
 };
 export const electiveKey = (context: string, period: string, slot: string) =>
   JSON.stringify([context, period, slot]);
-export function electiveLabel(sigla: string, plan: string) {
+export function electiveLabel(sigla: string, plan: string, name = "") {
+  const title = name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
   if (/^HRW-\d+$/i.test(sigla)) return "Elegir humanístico";
   if (/^MII-ELEC-\d+$/i.test(sigla)) return "Elegir electivo de magíster";
-  if (sigla === "ICN-011" && plan.includes("6006"))
+  if ( (normalizeSiglaKey(sigla) === "ICN011" && plan.includes("6006")) ||
+    /^asignatura de especializacion(?:\s+[ivxlcdm]+|\s+\d+)?$/i.test(title))
     return "Elegir asignatura de especialización";
   return "";
 }
@@ -56,7 +61,7 @@ export function ElectiveSelector({
   const slots = state.curriculum.ramos.filter(
     (c) =>
       !state.approvedCourses[c.sigla] &&
-      electiveLabel(c.sigla, state.curriculum.codigo_plan),
+      electiveLabel(c.sigla, state.curriculum.codigo_plan, c.nombre),
   );
   const [slot, setSlot] = useState(initialSlot);
   const [search, setSearch] = useState("");
@@ -75,8 +80,9 @@ export function ElectiveSelector({
             (/human.stic/i.test(c.departamento) && !/^HCW/.test(c.rawSigla))
           : slot.startsWith("MII")
             ? masterLines[line]?.includes(normalizeSiglaKey(c.sigla))
-            : /industrias/i.test(c.departamento) &&
-              !/^PII40[123]$/.test(normalizeSiglaKey(c.sigla)),
+            : c.departamento.trim().toUpperCase() === (selected.departamento || "INDUSTRIAS").trim().toUpperCase() &&
+              !/^PII/.test(normalizeSiglaKey(c.sigla)) &&
+              !state.curriculum.ramos.some(r => normalizeSiglaKey(r.sigla) === normalizeSiglaKey(c.sigla)),
       )
     : [];
   const used = new Set(
@@ -198,14 +204,18 @@ export function ElectiveSelector({
     setChoice("");
   };
   return (
-    <section
-      id="elective-selector"
-      className="space-y-3 rounded-lg border bg-card p-4"
-    >
-      <h3 className="text-sm font-semibold">Selección de electivos</h3>
-      <label className="block">
+    <Card id="elective-selector">
+      <CardHeader className="pb-3">
+        <CardTitle className="flex items-center gap-2 text-base">
+          <GraduationCap className="h-4 w-4 text-[#D99B00]" />
+          Vincular asignatura
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="grid gap-4 sm:grid-cols-2">
+      <label className="grid gap-1.5 text-sm font-medium">
         Espacio de la malla{" "}
         <select
+          className="h-9 w-full min-w-0 rounded-md border border-input bg-background px-3 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           value={slot}
           onChange={(e) => {
             setSlot(e.target.value);
@@ -223,9 +233,10 @@ export function ElectiveSelector({
       {selected && (
         <>
           {slot.startsWith("MII") && (
-            <label className="block">
+            <label className="grid gap-1.5 text-sm font-medium">
               Línea del magíster{" "}
               <select
+          className="h-9 w-full min-w-0 rounded-md border border-input bg-background px-3 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                 value={line}
                 onChange={(e) => {
                   const value = e.target.value;
@@ -248,25 +259,25 @@ export function ElectiveSelector({
             </label>
           )}
           {bound && (
-            <p>
+            <p className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 p-3 text-sm sm:col-span-2">
               {bound.sigla} · {bound.name}{" "}
               <Button variant="outline" onClick={() => bind(true)}>
                 Desvincular
               </Button>
             </p>
           )}
-          <label className="block">
+          <label className="grid gap-1.5 text-sm font-medium">
             Buscar por sigla o nombre{" "}
-            <input value={search} onChange={(e) => setSearch(e.target.value)} />
+            <Input value={search} onChange={(e) => setSearch(e.target.value)} />
           </label>
-          <p className="text-xs">
+          <p className="text-xs text-muted-foreground">
             Carga proyectada según la malla: {total} de{" "}
             {state.maxCreditsPerSemester} SCT.
           </p>
-          <label className="block">
+          <label className="grid gap-1.5 text-sm font-medium">
             Oferta del período {period}{" "}
             <select
-              className="max-w-full"
+          className="h-9 w-full min-w-0 rounded-md border border-input bg-background px-3 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               value={choice}
               onChange={(e) => setChoice(e.target.value)}
             >
@@ -289,7 +300,7 @@ export function ElectiveSelector({
             </select>
           </label>
           {picked && (
-            <p>
+            <p className="rounded-md border bg-muted/30 p-3 text-sm sm:col-span-2">
               {picked.parallel.profesor?.join(", ")} ·{" "}
               {picked.parallel.horario
                 ?.map(
@@ -304,7 +315,7 @@ export function ElectiveSelector({
             </p>
           )}
           {picked && (
-            <p className="text-xs">
+            <p className="text-xs text-muted-foreground">
               {picked.missing
                 ? picked.missing.length
                   ? "Prerrequisitos pendientes: " + picked.missing.join(", ")
@@ -318,7 +329,7 @@ export function ElectiveSelector({
                   picked.metrics.windowBlocks}
             </p>
           )}
-          <p className="text-xs">
+          <p className="text-xs text-muted-foreground">
             Equivalencia y autorización académica pendientes de verificación.
           </p>
           <Button
@@ -333,6 +344,7 @@ export function ElectiveSelector({
           </Button>
         </>
       )}
-    </section>
+      </CardContent>
+    </Card>
   );
 }
