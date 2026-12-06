@@ -32,6 +32,9 @@ export const masterLines: Record<string, string[]> = {
     "PII438",
   ],
 };
+const selectClass = "h-9 w-full min-w-0 rounded-md border border-input bg-background px-3 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
+const parallelStatus = ["Sin topes conocidos", "Con tope", "Horario no informado"];
+
 export const electiveKey = (context: string, period: string, slot: string) =>
   JSON.stringify([context, period, slot]);
 export function electiveLabel(sigla: string, plan: string, name = "") {
@@ -65,7 +68,12 @@ export function ElectiveSelector({
   );
   const [slot, setSlot] = useState(initialSlot);
   const [search, setSearch] = useState("");
-  const [choice, setChoice] = useState("");
+  const [courseChoice, setCourseChoice] = useState("");
+  const [parallelChoice, setParallelChoice] = useState("");
+  const selectCourse = (sigla: string) => {
+    setCourseChoice(sigla);
+    setParallelChoice("");
+  };
   if (!slots.length) return null;
   const selected = slots.find((c) => c.sigla === slot);
   const key = electiveKey(context, period, slot);
@@ -137,48 +145,39 @@ export function ElectiveSelector({
           profesor: "",
           campus: "",
         });
-  const options = candidates
-    .filter(
-      (c) =>
-        !used.has(normalizeSiglaKey(c.sigla)) &&
-        (c.sigla + " " + c.nombre).toLowerCase().includes(search.toLowerCase()),
-    )
-    .flatMap((course) =>
-      course.parallels.map((parallel) => {
-        const score = !parallel.horario?.length
-          ? 2
-          : parallel.horario.some((b) => occupied(slot, b.dia, b.bloque))
-            ? 1
-            : 0;
-        const metrics = evaluateScheduleCombination(
-          { fixed, candidate: parallel },
-          true,
-          true,
-        );
-        const model = findCourse(course.sigla);
-        const missing = model
-          ? getMissingPrerequisites(model, Object.keys(state.approvedCourses))
-          : undefined;
-        return {
-          course,
-          parallel,
-          score,
-          metrics,
-          missing,
-          id: JSON.stringify([course.sigla, parallel.paralelo]),
-        };
-      }),
-    )
+  const availableCourses = candidates
+    .filter((course) => !used.has(normalizeSiglaKey(course.sigla)))
+    .sort((a, b) => a.nombre.localeCompare(b.nombre, "es") || a.sigla.localeCompare(b.sigla));
+  const pickedCourse = availableCourses.find((course) => course.sigla === courseChoice);
+  const query = search.trim().toLowerCase();
+  const visibleCourses = availableCourses.filter(
+    (course) => course === pickedCourse ||
+      `${course.sigla} ${course.nombre}`.toLowerCase().includes(query),
+  );
+  const parallelOptions = (pickedCourse?.parallels || [])
+    .map((parallel) => {
+      const score = !parallel.horario?.length
+        ? 2
+        : parallel.horario.some((b) => occupied(slot, b.dia, b.bloque))
+          ? 1
+          : 0;
+      const metrics = evaluateScheduleCombination({ fixed, candidate: parallel }, true, true);
+      return { parallel, score, metrics };
+    })
     .sort(
       (a, b) =>
         a.score - b.score ||
         a.metrics.windowBlocks - b.metrics.windowBlocks ||
         b.metrics.freeDays - a.metrics.freeDays ||
-        a.course.sigla.localeCompare(b.course.sigla),
+        a.parallel.paralelo.localeCompare(b.parallel.paralelo, "es", { numeric: true }),
     );
-  const picked = options.find((o) => o.id === choice);
+  const picked = parallelOptions.length === 1
+    ? parallelOptions[0]
+    : parallelOptions.find(({ parallel }) => parallel.paralelo === parallelChoice);
+  const model = pickedCourse && findCourse(pickedCourse.sigla);
+  const missing = model && getMissingPrerequisites(model, Object.keys(state.approvedCourses));
   const bind = (remove: boolean) => {
-    if (!selected || (!remove && !picked)) return;
+    if (!selected || (!remove && (!pickedCourse || (parallelOptions.length > 0 && !picked)))) return;
     if (
       !confirm(
         remove
@@ -188,20 +187,20 @@ export function ElectiveSelector({
     )
       return;
     const next = { ...bindings };
-    const changing = remove || bound?.sigla !== picked?.course.sigla;
+    const changing = remove || bound?.sigla !== pickedCourse?.sigla;
     if (changing && state.inProgressCourses[slot]) state.unenrollCourse(slot);
     if (remove) delete next[key];
-    else if (picked) {
-      next[key] = { sigla: picked.course.sigla, name: picked.course.nombre };
+    else if (pickedCourse) {
+      next[key] = { sigla: pickedCourse.sigla, name: pickedCourse.nombre };
       state.enrollCourse(slot, {
-        customName: picked.course.nombre,
-        selectedParallel: picked.parallel.paralelo,
+        customName: pickedCourse.nombre,
+        selectedParallel: picked?.parallel.paralelo,
       });
     }
     useAcademicStore.setState((s) => ({
       organizer: { ...s.organizer, electives: next },
     }));
-    setChoice("");
+    selectCourse("");
   };
   return (
     <Card id="elective-selector">
@@ -212,138 +211,153 @@ export function ElectiveSelector({
         </CardTitle>
       </CardHeader>
       <CardContent className="grid gap-4 sm:grid-cols-2">
-      <label className="grid gap-1.5 text-sm font-medium">
-        Espacio de la malla{" "}
-        <select
-          className="h-9 w-full min-w-0 rounded-md border border-input bg-background px-3 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          value={slot}
-          onChange={(e) => {
-            setSlot(e.target.value);
-            setChoice("");
-          }}
-        >
-          <option value="">Seleccionar</option>
-          {slots.map((c) => (
-            <option key={c.sigla} value={c.sigla}>
-              {c.sigla} · {c.nombre}
-            </option>
-          ))}
-        </select>
-      </label>
-      {selected && (
-        <>
-          {slot.startsWith("MII") && (
-            <label className="grid gap-1.5 text-sm font-medium">
-              Línea del magíster{" "}
-              <select
-          className="h-9 w-full min-w-0 rounded-md border border-input bg-background px-3 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                value={line}
-                onChange={(e) => {
-                  const value = e.target.value;
-                  useAcademicStore.setState((s) => ({
-                    organizer: {
-                      ...s.organizer,
-                      masterLines: {
-                        ...s.organizer.masterLines,
-                        [context]: value,
+        <label className="grid gap-1.5 text-sm font-medium">
+          Espacio de la malla{" "}
+          <select
+            className={selectClass}
+            value={slot}
+            onChange={(e) => {
+              setSlot(e.target.value);
+              selectCourse("");
+            }}
+          >
+            <option value="">Seleccionar</option>
+            {slots.map((c) => (
+              <option key={c.sigla} value={c.sigla}>
+                {c.sigla} · {c.nombre}
+              </option>
+            ))}
+          </select>
+        </label>
+        {selected && (
+          <>
+            {slot.startsWith("MII") && (
+              <label className="grid gap-1.5 text-sm font-medium">
+                Línea del magíster{" "}
+                <select
+                  className={selectClass}
+                  value={line}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    useAcademicStore.setState((s) => ({
+                      organizer: {
+                        ...s.organizer,
+                        masterLines: {
+                          ...s.organizer.masterLines,
+                          [context]: value,
+                        },
                       },
-                    },
-                  }));
-                  setChoice("");
-                }}
+                    }));
+                    selectCourse("");
+                  }}
+                >
+                  {Object.keys(masterLines).map((l) => (
+                    <option key={l}>{l}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {bound && (
+              <p className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 p-3 text-sm sm:col-span-2">
+                {bound.sigla} · {bound.name}{" "}
+                <Button variant="outline" onClick={() => bind(true)}>
+                  Desvincular
+                </Button>
+              </p>
+            )}
+            <label className="grid gap-1.5 text-sm font-medium">
+              Buscar por sigla o nombre{" "}
+              <Input value={search} onChange={(e) => setSearch(e.target.value)} />
+            </label>
+            <p className="text-xs text-muted-foreground">
+              Carga proyectada según la malla: {total} de{" "}
+              {state.maxCreditsPerSemester} SCT.
+            </p>
+            <label className="grid gap-1.5 text-sm font-medium">
+              Asignatura · {period}
+              <select
+                className={selectClass}
+                value={pickedCourse?.sigla ?? ""}
+                onChange={(e) => selectCourse(e.target.value)}
               >
-                {Object.keys(masterLines).map((l) => (
-                  <option key={l}>{l}</option>
+                <option value="">
+                  {visibleCourses.length ? "Elegir asignatura" : "Sin asignaturas disponibles"}
+                </option>
+                {visibleCourses.map((course) => (
+                  <option key={course.sigla} value={course.sigla}>
+                    {course.sigla} · {course.nombre}
+                  </option>
                 ))}
               </select>
             </label>
-          )}
-          {bound && (
-            <p className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 p-3 text-sm sm:col-span-2">
-              {bound.sigla} · {bound.name}{" "}
-              <Button variant="outline" onClick={() => bind(true)}>
-                Desvincular
-              </Button>
-            </p>
-          )}
-          <label className="grid gap-1.5 text-sm font-medium">
-            Buscar por sigla o nombre{" "}
-            <Input value={search} onChange={(e) => setSearch(e.target.value)} />
-          </label>
-          <p className="text-xs text-muted-foreground">
-            Carga proyectada según la malla: {total} de{" "}
-            {state.maxCreditsPerSemester} SCT.
-          </p>
-          <label className="grid gap-1.5 text-sm font-medium">
-            Oferta del período {period}{" "}
-            <select
-          className="h-9 w-full min-w-0 rounded-md border border-input bg-background px-3 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-              value={choice}
-              onChange={(e) => setChoice(e.target.value)}
-            >
-              <option value="">
-                {options.length
-                  ? "Elegir ramo y paralelo"
-                  : "Sin opciones ofertadas"}
-              </option>
-              {options.map((o) => (
-                <option key={o.id} value={o.id}>
-                  {o.course.sigla} · {o.course.nombre} · P{o.parallel.paralelo}{" "}
-                  ·{" "}
-                  {
-                    ["Sin topes conocidos", "Con tope", "Horario no informado"][
-                      o.score
-                    ]
-                  }
-                </option>
-              ))}
-            </select>
-          </label>
-          {picked && (
-            <p className="rounded-md border bg-muted/30 p-3 text-sm sm:col-span-2">
-              {picked.parallel.profesor?.join(", ")} ·{" "}
-              {picked.parallel.horario
-                ?.map(
-                  (b) =>
-                    ["Lu", "Ma", "Mi", "Ju", "Vi", "Sá", "Do"][b.dia] +
-                    " B" +
-                    b.bloque +
-                    " " +
-                    (b.sala || "Sala no informada"),
-                )
-                .join(" / ")}
-            </p>
-          )}
-          {picked && (
+            {parallelOptions.length > 1 && (
+              <label className="grid gap-1.5 text-sm font-medium">
+                Paralelo
+                <select
+                  className={selectClass}
+                  value={picked?.parallel.paralelo ?? ""}
+                  onChange={(e) => setParallelChoice(e.target.value)}
+                >
+                  <option value="">Elegir paralelo</option>
+                  {parallelOptions.map(({ parallel, score }) => (
+                    <option key={parallel.paralelo} value={parallel.paralelo}>
+                      {parallel.paralelo} · {parallelStatus[score]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {pickedCourse && parallelOptions.length === 0 && (
+              <p className="self-center text-sm text-muted-foreground">Sin paralelos informados</p>
+            )}
+            {picked && (
+              <div className="grid gap-1 rounded-md border bg-muted/30 p-3 text-sm sm:col-span-2">
+                {parallelOptions.length === 1 && (
+                  <p className="font-medium">
+                    Paralelo {picked.parallel.paralelo} · {parallelStatus[picked.score]}
+                  </p>
+                )}
+                {Boolean(picked.parallel.profesor?.length) && <p>{picked.parallel.profesor.join(", ")}</p>}
+                {Boolean(picked.parallel.horario?.length) && (
+                  <p>
+                    {picked.parallel.horario.map(
+                      (b) => `${["Lu", "Ma", "Mi", "Ju", "Vi", "Sá", "Do"][b.dia]} B${b.bloque} ${b.sala || "Sala no informada"}`,
+                    ).join(" / ")}
+                  </p>
+                )}
+                {picked.score === 0 && (
+                  <p className="text-xs text-muted-foreground">
+                    Ventanas en el horario resultante: {picked.metrics.windowBlocks}
+                  </p>
+                )}
+              </div>
+            )}
+            {pickedCourse && (
+              <p className="text-xs text-muted-foreground">
+                {missing
+                  ? missing.length
+                    ? "Prerrequisitos pendientes: " + missing.join(", ")
+                    : "Prerrequisitos de la malla cumplidos."
+                  : "Prerrequisitos del curso por verificar."}{" "}
+                {slot.startsWith("MII") && "Curso de 10 SCT según el Anexo 3 del MIISc."}
+              </p>
+            )}
             <p className="text-xs text-muted-foreground">
-              {picked.missing
-                ? picked.missing.length
-                  ? "Prerrequisitos pendientes: " + picked.missing.join(", ")
-                  : "Prerrequisitos de la malla cumplidos."
-                : "Prerrequisitos del curso por verificar."}{" "}
-              {slot.startsWith("MII")
-                ? "Curso de 10 SCT según el Anexo 3 del MIISc."
-                : ""}{" "}
-              {picked.score === 0 &&
-                "Ventanas en el horario resultante: " +
-                  picked.metrics.windowBlocks}
+              Equivalencia y autorización académica pendientes de verificación.
             </p>
-          )}
-          <p className="text-xs text-muted-foreground">
-            Equivalencia y autorización académica pendientes de verificación.
-          </p>
-          <Button
-            disabled={
-              !picked ||
-              Boolean(picked.missing?.length) ||
-              total > state.maxCreditsPerSemester
-            }
-            onClick={() => bind(false)}
-          >
-            Confirmar elección local
-          </Button>
-        </>
-      )}
+            <Button
+              disabled={
+                !pickedCourse ||
+                (parallelOptions.length > 0 && !picked) ||
+                Boolean(missing?.length) ||
+                total > state.maxCreditsPerSemester
+              }
+              onClick={() => bind(false)}
+            >
+              Confirmar elección local
+            </Button>
+          </>
+        )}
       </CardContent>
     </Card>
   );
