@@ -1,4 +1,5 @@
 import { watchGoogle } from '@/shared/lib/googleCalendar';
+import { calendarApiBase, watchCalendarSubscription } from '@/shared/lib/calendarSubscription';
 import * as React from "react";
 import { Navbar } from "@/frontend/components/layout/Navbar";
 import { Footer } from "@/frontend/components/layout/Footer";
@@ -10,7 +11,7 @@ import { useAcademicStore } from "@/shared/store/useAcademicStore";
 import CalendarView from '@/frontend/components/calendar/CalendarView';
 
 export default function App() {
-  React.useEffect(watchGoogle, []);
+  React.useEffect(calendarApiBase ? watchCalendarSubscription : watchGoogle, []);
   const [activeTab, setActiveTab] = React.useState<string>("curriculum");
   const [defaultSlot,setDefaultSlot] = React.useState('');
   React.useEffect(() => {
